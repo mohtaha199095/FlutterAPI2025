@@ -5,7 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 using System;
-using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace WebApplication2.cls
 {
@@ -55,10 +55,13 @@ namespace WebApplication2.cls
             ILogger logger,
             string recipientEmail,
             string otpCode,
-            int expiryMinutes)
+            int expiryMinutes,
+            out string smtpError)
         {
+            smtpError = "";
             if (string.IsNullOrWhiteSpace(recipientEmail) || string.IsNullOrWhiteSpace(otpCode))
             {
+                smtpError = "Admin email or OTP is missing.";
                 return false;
             }
 
@@ -67,6 +70,7 @@ namespace WebApplication2.cls
 
             if (!enabled)
             {
+                smtpError = "PasswordResetEmail is disabled in appsettings.json.";
                 LogOtpForDevelopment(configuration, environment, logger, recipientEmail, otpCode, expiryMinutes);
                 return false;
             }
@@ -81,6 +85,7 @@ namespace WebApplication2.cls
 
             if (string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(password))
             {
+                smtpError = "SMTP UserName/Password are empty in appsettings.json.";
                 LogOtpForDevelopment(configuration, environment, logger, recipientEmail, otpCode, expiryMinutes);
                 return false;
             }
@@ -97,7 +102,17 @@ namespace WebApplication2.cls
                     "If you did not try to sign in, ignore this email.",
             };
 
-            return SendMimeMessage(logger, recipientEmail, smtpHost, smtpPort, useSsl, userName, password, message);
+            bool sent = SendMimeMessage(
+                logger,
+                recipientEmail,
+                smtpHost,
+                smtpPort,
+                useSsl,
+                userName,
+                password,
+                message,
+                out smtpError);
+            return sent;
         }
 
         public static bool TrySend(
@@ -151,13 +166,34 @@ namespace WebApplication2.cls
                     "Sign in with your email as the username and this code as the password, then change your password.",
             };
 
-            bool sent = SendMimeMessage(logger, recipientEmail, smtpHost, smtpPort, useSsl, userName, password, message);
+            bool sent = SendMimeMessage(
+                logger,
+                recipientEmail,
+                smtpHost,
+                smtpPort,
+                useSsl,
+                userName,
+                password,
+                message,
+                out _);
             if (!sent)
             {
                 LogOtpForDevelopment(configuration, environment, logger, recipientEmail, otpCode, expiryMinutes);
             }
 
             return sent;
+        }
+
+        static string SanitizeSmtpError(Exception ex)
+        {
+            string msg = ex?.GetBaseException()?.Message ?? ex?.Message ?? "SMTP send failed.";
+            msg = Regex.Replace(msg, "<[^>]+>", " ");
+            msg = Regex.Replace(msg, @"\s+", " ").Trim();
+            if (msg.Length > 280)
+            {
+                msg = msg.Substring(0, 280);
+            }
+            return msg;
         }
 
         static bool SendMimeMessage(
@@ -168,46 +204,41 @@ namespace WebApplication2.cls
             bool useSsl,
             string userName,
             string password,
-            MimeMessage message)
+            MimeMessage message,
+            out string smtpError)
         {
+            smtpError = "";
+            string host = string.IsNullOrWhiteSpace(smtpHost) ? "smtp.zoho.com" : smtpHost.Trim();
             var socketOptions = GetSocketOptions(smtpPort, useSsl);
-            string[] hostsToTry = new[] { smtpHost, "smtppro.zoho.com", "smtp.zoho.com" }
-                .Where(h => !string.IsNullOrWhiteSpace(h))
-                .Select(h => h.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
 
-            Exception lastError = null;
-            foreach (string host in hostsToTry)
+            try
             {
-                try
-                {
-                    using var client = new SmtpClient();
-                    client.Connect(host, smtpPort, socketOptions);
-                    client.Authenticate(userName, password);
-                    client.Send(message);
-                    client.Disconnect(true);
+                using var client = new SmtpClient();
+                client.Timeout = 20000;
+                client.Connect(host, smtpPort, socketOptions);
+                client.Authenticate(userName, password);
+                client.Send(message);
+                client.Disconnect(true);
 
-                    logger?.LogInformation(
-                        "OTP email sent to {Email} via {Host}:{Port}",
-                        recipientEmail,
-                        host,
-                        smtpPort);
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    lastError = ex;
-                    logger?.LogWarning(ex, "SMTP attempt failed for host {Host}", host);
-                }
+                logger?.LogInformation(
+                    "OTP email sent to {Email} via {Host}:{Port}",
+                    recipientEmail,
+                    host,
+                    smtpPort);
+                return true;
             }
-
-            logger?.LogError(
-                lastError,
-                "Failed to send OTP email to {Email}. Tried hosts: {Hosts}.",
-                recipientEmail,
-                string.Join(", ", hostsToTry));
-            return false;
+            catch (Exception ex)
+            {
+                smtpError = SanitizeSmtpError(ex);
+                logger?.LogError(
+                    ex,
+                    "Failed to send OTP email to {Email} via {Host}:{Port}. {Error}",
+                    recipientEmail,
+                    host,
+                    smtpPort,
+                    smtpError);
+                return false;
+            }
         }
     }
 }

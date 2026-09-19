@@ -298,6 +298,28 @@ namespace WebApplication2.cls.Reports
                 || invoiceTypeId == (int)clsEnum.VoucherType.POSSalesInvoicereturn;
         }
 
+        /// <summary>
+        /// Resolve DefaultInvoicePOS layout (no invoice GUID required) for desktop FRX cache.
+        /// </summary>
+        public ResolvedTransactionReport ResolveInvoiceReportPosLayout(int companyId)
+        {
+            DataTable dt = _transactionReport.SelectTransactionReportByPageAndName(
+                pageName: PageInvoicePageAdd,
+                reportName: DefaultInvoicePosReportName,
+                companyID: companyId);
+
+            if (dt != null && dt.Rows.Count > 0)
+                return MapRow(dt.Rows[0]);
+
+            return BuildFallbackInvoicePos();
+        }
+
+        /// <summary>Public wrapper for desktop POS layout download.</summary>
+        public void TryEnsureTransactionReportSchemaPublic(int companyId)
+        {
+            TryEnsureTransactionReportSchema(companyId);
+        }
+
         private static ResolvedTransactionReport BuildFallbackForPage(string pageName)
         {
             return pageName switch
@@ -440,6 +462,8 @@ namespace WebApplication2.cls.Reports
                 }
             }
 
+            AppendPosRoundingPrintLines(ds, dtHeader);
+
             Report report = new Report();
             report.RegisterData(ds);
             LoadFastReportTemplate(report, config, companyId);
@@ -515,7 +539,109 @@ namespace WebApplication2.cls.Reports
             report.SetParameterValue("report.InvoiceNumberRef", Simulate.String(row["RefNo"]));
             report.SetParameterValue("report.PaymentMethod", Simulate.String(row["PaymentMethodAName"]));
 
+            decimal packingAmount = 0;
+            decimal roundingDiscount = 0;
+            decimal totalInvoice = Simulate.decimal_(row["TotalInvoice"]);
+            decimal lineTotal = totalInvoice;
+            if (row.Table.Columns.Contains("PackingAmount"))
+                packingAmount = Simulate.decimal_(row["PackingAmount"]);
+            if (row.Table.Columns.Contains("RoundingDiscount"))
+                roundingDiscount = Simulate.decimal_(row["RoundingDiscount"]);
+            lineTotal = totalInvoice - packingAmount + roundingDiscount;
+
+            TrySetInvoiceParameter(report, "report.LineTotal", lineTotal);
+            TrySetInvoiceParameter(report, "report.PackingAmount", packingAmount);
+            TrySetInvoiceParameter(report, "report.RoundingDiscount", roundingDiscount);
+            TrySetInvoiceParameter(report, "report.TotalInvoice", totalInvoice);
+            TrySetInvoiceParameter(report, "report.AdjustmentLabel",
+                packingAmount > 0 ? "تعبئة" : (roundingDiscount > 0 ? "خصم" : ""));
+            TrySetInvoiceParameter(report, "report.AdjustmentAmount",
+                packingAmount > 0 ? packingAmount : (roundingDiscount > 0 ? -roundingDiscount : 0m));
+
+            bool showAdj = packingAmount > 0 || roundingDiscount > 0;
+            SetReportObjectVisible(report, "TxtAdjustmentLabel", showAdj);
+            SetReportObjectVisible(report, "TxtAdjustmentValue", showAdj);
+            SetReportObjectVisible(report, "TxtGrandTotalLabel", showAdj);
+            SetReportObjectVisible(report, "TxtGrandTotalValue", showAdj);
+
             _reportsHelper.FastreportStanderdParameters(report, userId, companyId);
+        }
+
+        /// Print-only packing / rounding row so any POS layout that lists InvoiceDetails shows تعبئة or خصم.
+        private static void AppendPosRoundingPrintLines(dsInvoiceDetails ds, DataTable dtHeader)
+        {
+            if (ds == null || dtHeader == null || dtHeader.Rows.Count == 0)
+                return;
+
+            decimal packing = 0m;
+            decimal discount = 0m;
+            decimal payable = Simulate.decimal_(dtHeader.Rows[0]["TotalInvoice"]);
+            if (dtHeader.Columns.Contains("PackingAmount"))
+                packing = Simulate.decimal_(dtHeader.Rows[0]["PackingAmount"]);
+            if (dtHeader.Columns.Contains("RoundingDiscount"))
+                discount = Simulate.decimal_(dtHeader.Rows[0]["RoundingDiscount"]);
+
+            decimal lineSum = 0m;
+            for (int i = 0; i < ds.InvoiceDetails.Rows.Count; i++)
+                lineSum += Simulate.decimal_(ds.InvoiceDetails.Rows[i]["TotalLine"]);
+
+            decimal adj = packing - discount;
+            if (Math.Abs(adj) < 0.005m)
+                adj = payable - lineSum;
+            if (Math.Abs(adj) < 0.005m)
+                return;
+
+            bool isPacking = adj > 0;
+            int iNew = ds.InvoiceDetails.Rows.Count;
+            ds.InvoiceDetails.Rows.Add();
+            ds.InvoiceDetails.Rows[iNew]["Guid"] = "";
+            ds.InvoiceDetails.Rows[iNew]["HeaderGuid"] = Simulate.String(dtHeader.Rows[0]["Guid"]);
+            ds.InvoiceDetails.Rows[iNew]["RowIndex"] = Simulate.String(iNew + 1);
+            ds.InvoiceDetails.Rows[iNew]["ItemGuid"] = "";
+            ds.InvoiceDetails.Rows[iNew]["ItemName"] = isPacking ? "تعبئة" : "خصم";
+            ds.InvoiceDetails.Rows[iNew]["Qty"] = 1m;
+            ds.InvoiceDetails.Rows[iNew]["PriceBeforeTax"] = Math.Abs(adj);
+            ds.InvoiceDetails.Rows[iNew]["DiscountBeforeTaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["TaxID"] = "0";
+            ds.InvoiceDetails.Rows[iNew]["TaxPercentage"] = "0";
+            ds.InvoiceDetails.Rows[iNew]["TaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["SpecialTaxID"] = "0";
+            ds.InvoiceDetails.Rows[iNew]["SpecialTaxPercentage"] = "0";
+            ds.InvoiceDetails.Rows[iNew]["SpecialTaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["DiscountAfterTaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["HeaderDiscountAfterTaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["FreeQty"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["TotalQTY"] = 1m;
+            ds.InvoiceDetails.Rows[iNew]["ServiceBeforeTax"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["ServiceTaxAmount"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["ServiceAfterTax"] = 0m;
+            ds.InvoiceDetails.Rows[iNew]["TotalLine"] = adj;
+            ds.InvoiceDetails.Rows[iNew]["BranchID"] = Simulate.String(dtHeader.Rows[0]["BranchID"]);
+            ds.InvoiceDetails.Rows[iNew]["StoreID"] = Simulate.String(dtHeader.Rows[0]["StoreID"]);
+            ds.InvoiceDetails.Rows[iNew]["CompanyID"] = Simulate.String(dtHeader.Rows[0]["CompanyID"]);
+            ds.InvoiceDetails.Rows[iNew]["InvoiceTypeID"] = Simulate.String(
+                dtHeader.Columns.Contains("InvoiceTypeID")
+                    ? dtHeader.Rows[0]["InvoiceTypeID"]
+                    : dtHeader.Rows[0]["InvoiceTypeid"]);
+            ds.InvoiceDetails.Rows[iNew]["IsCounted"] = "true";
+            ds.InvoiceDetails.Rows[iNew]["InvoiceDate"] = Simulate.String(dtHeader.Rows[0]["InvoiceDate"]);
+            ds.InvoiceDetails.Rows[iNew]["BusinessPartnerID"] = Simulate.String(dtHeader.Rows[0]["BusinessPartnerID"]);
+            ds.InvoiceDetails.Rows[iNew]["ItemBatchsGuid"] = "";
+        }
+
+        private static void TrySetInvoiceParameter(Report report, string name, object value)
+        {
+            try { report.SetParameterValue(name, value); } catch { }
+        }
+
+        private static void SetReportObjectVisible(Report report, string objectName, bool visible)
+        {
+            try
+            {
+                if (report.FindObject(objectName) is TextObject t)
+                    t.Visible = visible;
+            }
+            catch { }
         }
 
         public Report PrepareCashVoucherReport(

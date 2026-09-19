@@ -1,0 +1,32 @@
+---
+description: Do not change shared custom widgets in lib/controls without explicit same-session approval; approval never carries to other chats
+alwaysApply: true
+---
+
+# Custom widgets — same-session approval only
+
+Shared UI lives in Flutter `lib/controls/` (`MyTextField`, `MyDate`, `MyGrid`, `MyTable`, `MyDropdownButton`, buttons, autocomplete, etc.).
+
+## Do not edit without asking
+
+Do **not** create, edit, refactor, restyle, or “improve” any file under `C:\DevelopmentFlutter\erpflutter\lib\controls\` until the user explicitly approves **in this same chat**.
+
+Ask first, name the file(s), say why, wait. If they say no, skip it and solve the page/call-site instead.
+
+## Approval does not persist
+
+- Yes in this chat covers **only this chat** and **only the files they named**.
+- A later message in the same chat that is not a clear yes is not approval.
+- “Always”, “from now on”, “you have permission”, or a previous session’s yes **does not** grant later chats. Ask again next time.
+- Never write or assume a standing exception.
+
+## Allowed without asking
+
+- **Use** the widgets from screens (`lib/Views/`, etc.).
+- Fix a screen that *calls* a widget, without changing the widget’s API or source.
+- If you need a new parameter or behavior, wrap or specialize at the call site — or ask to change `lib/controls/`.
+
+```
+❌ BAD: edit lib/controls/mytextformfield.dart to fix one form
+✅ GOOD: change that form page only; ask before touching MyTextField
+```

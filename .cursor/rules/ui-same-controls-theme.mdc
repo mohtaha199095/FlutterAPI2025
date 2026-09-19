@@ -1,0 +1,34 @@
+---
+description: New and updated screens must reuse existing lib/controls widgets and the current theme so the app looks the same
+alwaysApply: true
+---
+
+# Same controls and theme on every screen
+
+New screens (and redesigned ones) must look like existing ERP pages. Copy the nearest sibling (add page like `citypageadd.dart`, list like `citymainpage.dart`). Do not invent a new look.
+
+## Use these controls — not raw Material replacements
+
+| Need | Use |
+|---|---|
+| Text | `MyTextField` |
+| Date / time | `MyDate` / `MyTime` |
+| Lookup | `MyAutoCompleteNEW` |
+| Dropdown | `MyDropdownButton` |
+| Save | `MySaveButton` |
+| List / grid | `MyNewGrid` or `MyTable` (match nearby screens) |
+| Loading | `mtLoading()` |
+| Alerts | `showalert` / `showexeption` |
+| Labels | `translateThis(...)` |
+| RTL | `Directionality` + `getDirection()` |
+| Audit / nav | `MyRecordAuditButton`, `buildIntRecordNavigatorBar` when the entity has them |
+
+Do **not** drop in `TextFormField`, `ElevatedButton`, `DataTable`, ad-hoc cards, or a new color palette unless the user asked for that screen to be an exception.
+
+## Theme
+
+- Follow `Theme.of(context)` / `ClsTheme` / `lib/controls/style.dart` helpers.
+- No hardcoded brand colors that ignore light/dark theme.
+- AppBar, body padding, `Wrap` field layout, and save-in-AppBar match existing add pages.
+
+Changing a shared control to “fit” a new screen still needs same-session approval (`custom-widgets-approval.mdc`). Prefer using the control as-is.

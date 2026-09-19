@@ -4790,6 +4790,72 @@ WHERE ua.PageID = 8
                     InsertDataBaseVersion(Simulate.decimal_(10.69), CompanyId);
                 }
 
+                // 10.70 — Payment Installment Detail Report form + print layout seed
+                if (versionNumber < Simulate.decimal_(10.70))
+                {
+                    clsForms forms1070 = new clsForms();
+                    const int financingParent1070 = 54;
+                    forms1070.InsertFormIfNotExists(
+                        182,
+                        "PaymentInstallmentDetailReport",
+                        "تقرير تفاصيل الدفعات والأقساط",
+                        "Payment Installment Detail Report",
+                        financingParent1070,
+                        true,  // Access
+                        true,  // Search
+                        false, // Add
+                        false, // Edit
+                        false, // Delete
+                        true,  // Print
+                        CompanyId);
+
+                    ClsSQL.ExecuteNonQueryStatement(@"
+INSERT INTO tbl_UserAuthorization
+    (PageID, UserID, IsAccess, IsSearch, IsAdd, IsEdit, IsDelete, IsPrint, CompanyID, CreationUserId, CreationDate)
+SELECT
+    f.ID,
+    ua.UserID,
+    1,
+    ISNULL(f.IsSearch, 0),
+    ISNULL(f.IsAdd, 0),
+    ISNULL(f.IsEdit, 0),
+    ISNULL(f.IsDelete, 0),
+    ISNULL(f.IsPrint, 0),
+    ua.CompanyID,
+    1,
+    GETDATE()
+FROM tbl_UserAuthorization ua
+CROSS JOIN (VALUES (182)) AS v(ID)
+INNER JOIN tbl_Forms f ON f.ID = v.ID
+WHERE ua.PageID IN (54, 55, 59, 65)
+  AND ua.IsAccess = 1
+  AND NOT EXISTS (
+      SELECT 1
+      FROM tbl_UserAuthorization x
+      WHERE x.UserID = ua.UserID
+        AND x.PageID = f.ID
+        AND x.CompanyID = ua.CompanyID
+  );
+", ClsSQL.CreateDataBaseConnectionString(CompanyId), null);
+
+                    try
+                    {
+                        clsTransactionReportPrint.TryEnsureTransactionReportSchema(CompanyId);
+                        clsTransactionReportDefaults.ApplyDefaultSeeds(CompanyId, 0);
+                    }
+                    catch { }
+
+                    InsertDataBaseVersion(Simulate.decimal_(10.70), CompanyId);
+                }
+
+                // 10.71 — POS invoice packing / rounding (nearest 0.05)
+                if (versionNumber < Simulate.decimal_(10.71))
+                {
+                    AddColumnToTable(CompanyId, "tbl_InvoiceHeader", "PackingAmount", SQLColumnDataType.Decimal);
+                    AddColumnToTable(CompanyId, "tbl_InvoiceHeader", "RoundingDiscount", SQLColumnDataType.Decimal);
+                    InsertDataBaseVersion(Simulate.decimal_(10.71), CompanyId);
+                }
+
             }
 
             catch (Exception ex)
@@ -5790,6 +5856,8 @@ CREATE TABLE [dbo].[tbl_InvoiceHeader](
 	[HeaderDiscount] [decimal](18, 3) NULL,
 	[TotalDiscount] [decimal](18, 3) NULL,
 	[TotalInvoice] [decimal](18, 3) NULL,
+	[PackingAmount] [decimal](18, 3) NULL,
+	[RoundingDiscount] [decimal](18, 3) NULL,
 	[RefNo] [nvarchar](max) NULL,
 	[RelatedInvoiceGuid] [uniqueidentifier] NULL,
 	[CashID] [int] NULL,

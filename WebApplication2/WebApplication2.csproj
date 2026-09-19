@@ -447,6 +447,12 @@
     <None Update="Reports\rptPOSXZ.frx">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+    <None Update="Reports\rptPaymentInstallmentDetail.frx">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+    <None Update="Reports\rptPaymentInstallmentTree.frx">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
     <None Update="Reports\rptTrialBalance.frx">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>

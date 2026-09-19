@@ -190,7 +190,7 @@ ORDER BY LoginTime DESC",
                 return JsonConvert.SerializeObject(new
                 {
                     ok = false,
-                    message = "No system user found for this company. Add a system employee first.",
+                    message = "Unable to open company as support user. Check tenant database connectivity.",
                 });
             }
 

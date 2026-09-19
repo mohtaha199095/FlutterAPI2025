@@ -187,5 +187,6 @@ namespace WebApplication2.MainClasses
         BudgetVsActual = 179,
         BudgetOverrideLog = 180,
         BudgetSettings = 181,
+        PaymentInstallmentDetailReport = 182,
     }
 }

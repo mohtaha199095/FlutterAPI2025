@@ -1,0 +1,26 @@
+---
+description: All product updates must be reflected on the Windows desktop POS app
+alwaysApply: true
+---
+
+# Desktop application parity
+
+This ERP ships a **Windows desktop POS app** (`mt_softs.exe`, updated via `windows-release.zip` / `Update-ERP.bat`). Web and API work alone is not enough when cashiers use desktop clients.
+
+## Required behavior
+
+- Treat the **Windows desktop POS** as a first-class target for every change that affects POS UI, printing, cash drawer, sessions, layout, reports, or client-facing behavior.
+- After such changes, ensure the desktop package path stays current:
+  - bump `PosClientVersion` in `lib/Views/POS/pos_client_version.dart` (`required` for critical POS behavior; `optional` for minor UI/report/wording)
+  - update `notes` / `optionalNotes` so cashiers see why to update
+  - publish with `fullBuild.ps1` so `assets/windows-release.zip` and `assets/pos-client-version.json` are produced
+  - when the user says **build**, run `fullBuild.ps1` automatically (see `.cursor/rules/release-build.mdc`)
+- Do not assume Chrome/web clients cover desktop-only paths (silent print, USB scale, cash drawer kick, desktop updater).
+- Pure API/database-only changes that do not change the Flutter POS client do **not** require a desktop version bump; still call out if cashiers must restart or re-download for any reason.
+
+## Checklist before finishing POS-related work
+
+1. Does this change affect what cashiers see or do on Windows POS? → reflect it in desktop client code and version gate.
+2. Critical save/print/totals/session/drawer change? → bump `PosClientVersion.required`.
+3. Minor UI/report/label change? → bump `PosClientVersion.optional`.
+4. Mention desktop update in the summary when a version bump or republish is needed.

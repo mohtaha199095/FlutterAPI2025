@@ -146,20 +146,53 @@ namespace WebApplication2.Controllers
             if (ReleaseID <= 0)
                 return BadRequest(new { ok = false, message = "ReleaseID is required." });
 
+            // Device scope and company scope are mutually exclusive.
+            // DeviceGuids path never touches other devices of the same customer.
+            var hasDevices = !string.IsNullOrWhiteSpace(DeviceGuids);
+            var hasCompany = CompanyID > 0;
+            if (hasDevices && hasCompany)
+                return BadRequest(new { ok = false, message = "Provide DeviceGuids or CompanyID, not both." });
+            if (!hasDevices && !hasCompany)
+                return BadRequest(new { ok = false, message = "Provide DeviceGuids or CompanyID." });
+
             var cls = new clsDesktopUpdate();
-            if (!string.IsNullOrWhiteSpace(DeviceGuids))
+            try
             {
-                cls.DeployToDevices(ReleaseID, DeviceGuids);
-                LogAdminAction("DesktopDeploy", adminUser, $"ReleaseID={ReleaseID}; Devices={DeviceGuids}");
-                return Ok(new { ok = true, mode = "devices" });
+                if (hasDevices)
+                {
+                    var requested = clsDesktopUpdate.CountValidGuids(DeviceGuids);
+                    if (requested <= 0)
+                        return BadRequest(new { ok = false, message = "No valid DeviceGuids provided." });
+
+                    var count = cls.DeployToDevices(ReleaseID, DeviceGuids);
+                    if (count <= 0)
+                        return BadRequest(new
+                        {
+                            ok = false,
+                            message = "No devices updated. GUID(s) not found — nothing was changed.",
+                            devicesRequested = requested,
+                        });
+
+                    LogAdminAction("DesktopDeploy", adminUser, $"ReleaseID={ReleaseID}; Devices={DeviceGuids}; Count={count}");
+                    return Ok(new
+                    {
+                        ok = true,
+                        mode = "devices",
+                        devicesUpdated = count,
+                        devicesRequested = requested,
+                    });
+                }
+
+                var companyCount = cls.DeployToCompany(ReleaseID, CompanyID);
+                if (companyCount <= 0)
+                    return BadRequest(new { ok = false, message = "No devices found for that company." });
+                LogAdminAction("DesktopDeploy", adminUser, $"ReleaseID={ReleaseID}; CompanyID={CompanyID}; Count={companyCount}");
+                return Ok(new { ok = true, mode = "company", devicesUpdated = companyCount });
             }
-            if (CompanyID > 0)
+            catch (Exception ex)
             {
-                var count = cls.DeployToCompany(ReleaseID, CompanyID);
-                LogAdminAction("DesktopDeploy", adminUser, $"ReleaseID={ReleaseID}; CompanyID={CompanyID}; Count={count}");
-                return Ok(new { ok = true, mode = "company", devicesUpdated = count });
+                return StatusCode(500, new { ok = false, message = "Deploy failed: " + ex.Message });
             }
-            return BadRequest(new { ok = false, message = "Provide DeviceGuids or CompanyID." });
         }
 
         [HttpPost]
@@ -194,6 +227,7 @@ namespace WebApplication2.Controllers
             {
                 case clsDesktopUpdate.StatusPendingDownload:
                 case clsDesktopUpdate.StatusDownloading:
+                case clsDesktopUpdate.StatusFailed:
                     if (row["TargetReleaseID"] != DBNull.Value)
                         return "Download";
                     return "None";
@@ -210,6 +244,7 @@ namespace WebApplication2.Controllers
         {
             if (status != clsDesktopUpdate.StatusPendingDownload &&
                 status != clsDesktopUpdate.StatusDownloading &&
+                status != clsDesktopUpdate.StatusFailed &&
                 status != clsDesktopUpdate.StatusReady &&
                 status != clsDesktopUpdate.StatusRollbackPending)
                 return null;
@@ -223,6 +258,9 @@ namespace WebApplication2.Controllers
                 folderName = Convert.ToString(row["TargetFolderName"]),
                 downloadUrl = Convert.ToString(row["TargetDownloadUrl"]),
                 sha256 = Convert.ToString(row["TargetSha256"]),
+                fileSizeBytes = row.Table.Columns.Contains("TargetFileSizeBytes") && row["TargetFileSizeBytes"] != DBNull.Value
+                    ? Convert.ToInt64(row["TargetFileSizeBytes"])
+                    : 0L,
             };
         }
     }

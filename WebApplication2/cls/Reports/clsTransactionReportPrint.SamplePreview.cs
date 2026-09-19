@@ -585,6 +585,9 @@ namespace WebApplication2.cls.Reports
             if (string.Equals(frx, "rptPaymentInstallmentTree", StringComparison.OrdinalIgnoreCase) ||
                 pageName == clsTransactionReportDefaults.PagePaymentInstallmentTree)
                 return BuildSamplePaymentInstallmentTree();
+            if (string.Equals(frx, "rptPaymentInstallmentDetail", StringComparison.OrdinalIgnoreCase) ||
+                pageName == clsTransactionReportDefaults.PagePaymentInstallmentDetail)
+                return BuildSamplePaymentInstallmentTree();
 
             if (string.Equals(frx, "rptFinancing", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(frx, "rptFinancingGuarantee", StringComparison.OrdinalIgnoreCase) ||
@@ -674,6 +677,12 @@ namespace WebApplication2.cls.Reports
             TrySetParameter(report, "report.InvoiceNumberRef", "REF-1001");
             TrySetParameter(report, "report.QRText", "SAMPLE-QR");
             TrySetParameter(report, "report.JournalVoucherTypes", "POS Sales");
+            TrySetParameter(report, "report.LineTotal", 10.38m);
+            TrySetParameter(report, "report.PackingAmount", 0.02m);
+            TrySetParameter(report, "report.RoundingDiscount", 0m);
+            TrySetParameter(report, "report.TotalInvoice", 10.40m);
+            TrySetParameter(report, "report.AdjustmentLabel", "تعبئة");
+            TrySetParameter(report, "report.AdjustmentAmount", 0.02m);
             TrySetParameter(report, "VoucherDate", today);
             TrySetParameter(report, "Name", "Sample Payee");
             TrySetParameter(report, "Amount", "1,000.000");

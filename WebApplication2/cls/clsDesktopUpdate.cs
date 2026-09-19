@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using System;
+using System.Collections.Generic;
 using System.Data;
 
 namespace WebApplication2.cls
@@ -180,10 +181,21 @@ BEGIN
         CurrentVersion = @CurrentVersion,
         CurrentBuild = @CurrentBuild,
         LastSeen = @Now,
-        LastError = CASE WHEN @LocalStatus IN ('Ready','Idle') THEN NULL ELSE LastError END,
+        LastError = CASE WHEN @LocalStatus = 'Ready' THEN NULL ELSE LastError END,
         UpdateStatus = CASE
             WHEN UpdateStatus = 'PendingDownload' AND @LocalStatus = 'Downloading' THEN 'Downloading'
             WHEN UpdateStatus IN ('PendingDownload','Downloading') AND @LocalStatus = 'Ready' THEN 'Ready'
+            -- Applied (pending cleared) or already on target build → clear Ready
+            WHEN UpdateStatus = 'Ready' AND @LocalStatus = 'Idle' THEN 'Idle'
+            WHEN UpdateStatus IN ('Ready','PendingDownload','Downloading')
+                 AND TargetReleaseID IS NOT NULL
+                 AND EXISTS (
+                     SELECT 1 FROM tbl_DesktopRelease R
+                     WHERE R.ID = TargetReleaseID
+                       AND R.BuildNumber = @CurrentBuild
+                       AND R.AppVersion = @CurrentVersion
+                 )
+                 AND @LocalStatus = 'Idle' THEN 'Idle'
             WHEN UpdateStatus = 'RollbackPending' AND @LocalStatus = 'Ready' THEN 'Idle'
             WHEN @LocalStatus = 'Failed' THEN 'Failed'
             ELSE UpdateStatus
@@ -212,7 +224,8 @@ SELECT
     R.BuildNumber AS TargetBuildNumber,
     R.FolderName AS TargetFolderName,
     R.DownloadUrl AS TargetDownloadUrl,
-    R.Sha256 AS TargetSha256
+    R.Sha256 AS TargetSha256,
+    R.FileSizeBytes AS TargetFileSizeBytes
 FROM tbl_DesktopDevice D
 LEFT JOIN tbl_DesktopRelease R ON R.ID = D.TargetReleaseID
 WHERE D.DeviceGuid = @DeviceGuid";
@@ -220,27 +233,59 @@ WHERE D.DeviceGuid = @DeviceGuid";
             return _sql.ExecuteQueryStatement(select, MainCon, prm);
         }
 
-        public bool DeployToDevices(int releaseId, string deviceGuidsCsv)
+        public int DeployToDevices(int releaseId, string deviceGuidsCsv)
         {
-            if (releaseId <= 0 || string.IsNullOrWhiteSpace(deviceGuidsCsv)) return false;
+            var guids = ParseGuids(deviceGuidsCsv);
+            if (releaseId <= 0 || guids.Count == 0) return 0;
 
-            SqlParameter[] prm =
+            var prm = new List<SqlParameter>
             {
                 new SqlParameter("@ReleaseID", SqlDbType.Int) { Value = releaseId },
-                new SqlParameter("@Guids", SqlDbType.NVarChar, -1) { Value = deviceGuidsCsv },
                 new SqlParameter("@Status", SqlDbType.VarChar, 30) { Value = StatusPendingDownload },
             };
+            var inClause = AddGuidInParameters(prm, guids);
 
-            const string sql = @"
-UPDATE D SET
+            var sql = $@"
+UPDATE tbl_DesktopDevice SET
     TargetReleaseID = @ReleaseID,
     UpdateStatus = @Status,
     LastError = NULL
-FROM tbl_DesktopDevice D
-INNER JOIN STRING_SPLIT(@Guids, ',') S ON TRY_CAST(LTRIM(RTRIM(S.value)) AS UNIQUEIDENTIFIER) = D.DeviceGuid";
+WHERE DeviceGuid IN ({inClause});
+SELECT @@ROWCOUNT;";
 
-            _sql.ExecuteNonQueryStatement(sql, MainCon, prm);
-            return true;
+            var dt = _sql.ExecuteQueryStatement(sql, MainCon, prm.ToArray());
+            if (dt != null && dt.Rows.Count > 0)
+                return Convert.ToInt32(dt.Rows[0][0]);
+            return 0;
+        }
+
+        /// <summary>Count of distinct valid GUIDs in a CSV (for deploy scope checks).</summary>
+        public static int CountValidGuids(string deviceGuidsCsv) => ParseGuids(deviceGuidsCsv).Count;
+
+        public static List<Guid> ParseGuids(string deviceGuidsCsv)
+        {
+            var list = new List<Guid>();
+            if (string.IsNullOrWhiteSpace(deviceGuidsCsv)) return list;
+            var seen = new HashSet<Guid>();
+            foreach (var part in deviceGuidsCsv.Split(','))
+            {
+                var token = part.Trim().Trim('{', '}');
+                if (Guid.TryParse(token, out var g) && g != Guid.Empty && seen.Add(g))
+                    list.Add(g);
+            }
+            return list;
+        }
+
+        private static string AddGuidInParameters(List<SqlParameter> prm, List<Guid> guids)
+        {
+            var names = new List<string>(guids.Count);
+            for (var i = 0; i < guids.Count; i++)
+            {
+                var name = "@G" + i;
+                names.Add(name);
+                prm.Add(new SqlParameter(name, SqlDbType.UniqueIdentifier) { Value = guids[i] });
+            }
+            return string.Join(",", names);
         }
 
         public int DeployToCompany(int releaseId, int companyId)
@@ -270,50 +315,50 @@ SELECT @@ROWCOUNT;";
 
         public bool CancelDevices(string deviceGuidsCsv)
         {
-            if (string.IsNullOrWhiteSpace(deviceGuidsCsv)) return false;
+            var guids = ParseGuids(deviceGuidsCsv);
+            if (guids.Count == 0) return false;
 
-            SqlParameter[] prm =
+            var prm = new List<SqlParameter>
             {
-                new SqlParameter("@Guids", SqlDbType.NVarChar, -1) { Value = deviceGuidsCsv },
                 new SqlParameter("@Idle", SqlDbType.VarChar, 30) { Value = StatusIdle },
             };
+            var inClause = AddGuidInParameters(prm, guids);
 
-            const string sql = @"
-UPDATE D SET
+            var sql = $@"
+UPDATE tbl_DesktopDevice SET
     TargetReleaseID = NULL,
     UpdateStatus = @Idle,
     LastError = NULL
-FROM tbl_DesktopDevice D
-INNER JOIN STRING_SPLIT(@Guids, ',') S ON TRY_CAST(LTRIM(RTRIM(S.value)) AS UNIQUEIDENTIFIER) = D.DeviceGuid";
+WHERE DeviceGuid IN ({inClause})";
 
-            _sql.ExecuteNonQueryStatement(sql, MainCon, prm);
+            _sql.ExecuteNonQueryStatement(sql, MainCon, prm.ToArray());
             return true;
         }
 
         public bool RollbackDevices(string deviceGuidsCsv)
         {
-            if (string.IsNullOrWhiteSpace(deviceGuidsCsv)) return false;
+            var guids = ParseGuids(deviceGuidsCsv);
+            if (guids.Count == 0) return false;
 
-            SqlParameter[] prm =
+            var prm = new List<SqlParameter>
             {
-                new SqlParameter("@Guids", SqlDbType.NVarChar, -1) { Value = deviceGuidsCsv },
                 new SqlParameter("@Status", SqlDbType.VarChar, 30) { Value = StatusRollbackPending },
             };
+            var inClause = AddGuidInParameters(prm, guids);
 
-            const string sql = @"
-UPDATE D SET
+            var sql = $@"
+UPDATE tbl_DesktopDevice SET
     UpdateStatus = @Status,
     TargetReleaseID = (
         SELECT TOP 1 R.ID FROM tbl_DesktopRelease R
-        WHERE R.AppVersion = D.PreviousVersion AND R.BuildNumber = D.PreviousBuild
+        WHERE R.AppVersion = PreviousVersion AND R.BuildNumber = PreviousBuild
         ORDER BY R.ID DESC
     ),
     LastError = NULL
-FROM tbl_DesktopDevice D
-INNER JOIN STRING_SPLIT(@Guids, ',') S ON TRY_CAST(LTRIM(RTRIM(S.value)) AS UNIQUEIDENTIFIER) = D.DeviceGuid
-WHERE D.PreviousVersion IS NOT NULL AND D.PreviousBuild IS NOT NULL";
+WHERE DeviceGuid IN ({inClause})
+  AND PreviousVersion IS NOT NULL AND PreviousBuild IS NOT NULL";
 
-            _sql.ExecuteNonQueryStatement(sql, MainCon, prm);
+            _sql.ExecuteNonQueryStatement(sql, MainCon, prm.ToArray());
             return true;
         }
 
@@ -327,7 +372,13 @@ WHERE D.PreviousVersion IS NOT NULL AND D.PreviousBuild IS NOT NULL";
             };
 
             const string sql = @"
-UPDATE tbl_DesktopDevice SET UpdateStatus = @Status, LastError = @Error WHERE DeviceGuid = @DeviceGuid";
+UPDATE tbl_DesktopDevice SET
+    LastError = @Error,
+    UpdateStatus = CASE
+        WHEN TargetReleaseID IS NOT NULL THEN 'PendingDownload'
+        ELSE @Status
+    END
+WHERE DeviceGuid = @DeviceGuid";
             _sql.ExecuteNonQueryStatement(sql, MainCon, prm);
         }
     }

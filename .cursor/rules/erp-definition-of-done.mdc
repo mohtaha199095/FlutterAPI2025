@@ -1,0 +1,39 @@
+---
+description: Finish every ERP task with Flutter+API, POS, settings, reports, verify, and a clear summary — never ship one side only
+alwaysApply: true
+---
+
+# ERP Definition of Done
+
+Before finishing, walk this list. Do not skip a row because the user only mentioned one app.
+
+## 1. Dual repo — always decide both sides
+
+- Flutter: `C:\DevelopmentFlutter\erpflutter`
+- API: `C:\Development Projects\FlutterAPI`
+
+If the change needs an endpoint, DTO/field, `FormId`, FastReport `.frx`, or permission, update **both** repos in the same session.
+
+- Flutter-only UI with no API contract change → Flutter only, say so
+- API/DB only with no client change → API only, say whether cashiers must restart
+
+Never leave a new screen, field, or report working in one repo and missing in the other.
+
+## 2. Feature surfaces — no orphans
+
+- **Settings / master data:** add page + list/main page + `FormId` in Flutter `lib/MyTools/clsformid.dart` and API `WebApplication2/MainClasses/clsFormId.cs` + authorization if it is a new screen
+- **Reports:** Flutter screen + API action + `.frx` when printed/PDF
+- **POS / cashier:** Windows desktop is first-class (not web-only). Bump `PosClientVersion.required` for save/print/totals/session/drawer; `optional` + notes for minor UI. See `desktop-app-parity.mdc`
+- **Build / release:** only when the user says build — `fullBuild.ps1` + `Publish-Api.ps1` and the two copy-to-server paths. Never `flutter build web` alone. See `release-build.mdc`
+- **Custom widgets:** do not edit Flutter `lib/controls/` unless the user approved **in this same chat**. Approval never carries to later chats. See `custom-widgets-approval.mdc`
+- **Look and feel:** new screens reuse the same controls and theme as existing pages (`MyTextField`, `MySaveButton`, `mtLoading`, `translateThis`, `ClsTheme`). See `ui-same-controls-theme.mdc`
+
+## 3. Verify before saying done
+
+Exercise the changed flow (open, save, list, permission, print). If you cannot click through, say what was not verified.
+
+## 4. End-of-task summary (required)
+
+- What changed: Flutter / API / both
+- What people must do: `Update-ERP.bat`, reinstall APK, restart API pool, or nothing
+- Anything still open

@@ -1,0 +1,63 @@
+---
+description: When the user says "build", run full ERP release (APK + Windows + web) and always report web + API copy targets
+alwaysApply: true
+---
+
+# Release build command
+
+When the user says **build** (or clearly means the same thing: *release*, *deploy*, *full build*, *publish*, *build for production*), run the full ERP release pipeline **without asking for confirmation** unless they gave conflicting instructions.
+
+## What to run
+
+From the Flutter project root (`erpflutter`):
+
+```powershell
+cd C:\DevelopmentFlutter\erpflutter
+.\fullBuild.ps1 -WebBaseUrl "https://www.mtsofts.com/"
+```
+
+Also publish the API (in parallel when possible):
+
+```powershell
+cd "C:\Development Projects\FlutterAPI"
+.\tools\Publish-Api.ps1
+```
+
+- Use a different `-WebBaseUrl` only if the user specifies another ERP site URL.
+- Use `-NoVersionBump` only if the user explicitly asks to rebuild without changing version numbers.
+- Use `-SkipClean` only if the user asks for a faster rebuild.
+
+Do **not** run `flutter build web` alone for a release — that can leave stale APK / Windows zip on the server.
+
+## What fullBuild does (automatic)
+
+- Bumps `pubspec.yaml` build number (APK versionCode)
+- Auto-bumps `PosClientVersion.optional`
+- Builds APK, Windows desktop (`mt_softs.exe`), and web
+- Packages `publish\web` with:
+  - `assets\app-release.apk`
+  - `assets\windows-release.zip`
+  - `assets\pos-client-version.json`
+  - `assets\build-version.txt`
+  - `web.config` (no-cache for deploy assets)
+
+## After the build finishes — ALWAYS report these 2 copy targets first
+
+Always give the user **exactly these two** paths to copy to the server (folders, not a long checklist):
+
+1. **Web:** `C:\DevelopmentFlutter\erpflutter\publish\web` → www.mtsofts.com document root
+   Optional archive: `C:\DevelopmentFlutter\erpflutter\build\web-release.rar`
+2. **API:** `C:\Development Projects\FlutterAPI\publish\api` → api.mtsofts.com document root
+   Optional archive: `C:\Development Projects\FlutterAPI\publish\api.rar`
+
+Then also report:
+
+- Verify URLs (`assets/build-version.txt`, `assets/pos-client-version.json`)
+- Cashiers: Windows → `Update-ERP.bat`; Android → reinstall APK
+- API: stop app pool → copy → keep server `SqlCon.txt`/secrets → restart
+
+If the build fails, diagnose and fix; do not tell the user to run it manually unless blocked (e.g. missing Flutter SDK).
+
+## Before building
+
+If POS behavior changed in the same session and `PosClientVersion.required` or `notes` were not updated yet, bump `required` / update `notes` in `lib/Views/POS/pos_client_version.dart` first, then run the build.

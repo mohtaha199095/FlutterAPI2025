@@ -240,7 +240,8 @@ namespace WebApplication2.cls
            DateTime invoiceDate, int creationUserId, int accountID, int tableID, int status,
              int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
            [FromBody] string DetailsList, SqlTransaction trn, bool bypassApprovalCheck = false,
-           string clientRequestId = null, string budgetOverrideReason = "")
+           string clientRequestId = null, string budgetOverrideReason = "",
+           decimal packingAmount = 0, decimal roundingDiscount = 0)
 
         {
             try
@@ -288,6 +289,8 @@ namespace WebApplication2.cls
                     PaymentMethodID = Simulate.Integer32(paymentMethodID),
                     POSSessionGuid = Simulate.Guid(pOSSessionGuid),
                     TotalInvoice = Simulate.decimal_(totalInvoice),
+                    PackingAmount = Simulate.decimal_(packingAmount),
+                    RoundingDiscount = Simulate.decimal_(roundingDiscount),
                     AccountID = accountID,
                     Guid = Simulate.Guid(""),
                     CurrencyID = Simulate.Integer32(CurrencyID),
@@ -317,9 +320,29 @@ namespace WebApplication2.cls
                  
                 try
                 {
-                    
-                   
-                    dbInvoiceHeader.InvoiceNo = clsInvoiceHeader.SelectMaxInvoiceNumber(Simulate.Integer32(invoiceTypeID), Simulate.Integer32(branchID), Simulate.Integer32(companyID), trn);
+                    // POS desktop clients may pre-assign InvoiceNo = CashDrawerID * 1_000_000 + seq
+                    // so they can print before InsertInvoiceHeader returns. Honor that number when
+                    // valid; otherwise keep global MAX+1 for all other documents.
+                    int requestedInvoiceNo = Simulate.Integer32(invoiceNo);
+                    bool isPosInvoiceType =
+                        invoiceTypeID == (int)clsEnum.VoucherType.POSSalesInvoice
+                        || invoiceTypeID == (int)clsEnum.VoucherType.POSSalesInvoicereturn;
+
+                    if (isPosInvoiceType && requestedInvoiceNo > 0)
+                    {
+                        string numberError = ValidateAndAssignPosDrawerInvoiceNumber(
+                            dbInvoiceHeader, requestedInvoiceNo, companyID, trn);
+                        if (numberError != null)
+                            return ApiResponse<string>.Fail(numberError);
+                    }
+                    else
+                    {
+                        dbInvoiceHeader.InvoiceNo = clsInvoiceHeader.SelectMaxInvoiceNumber(
+                            Simulate.Integer32(invoiceTypeID),
+                            Simulate.Integer32(branchID),
+                            Simulate.Integer32(companyID),
+                            trn);
+                    }
 
                     bool forceBudgetApproval = false;
                     BudgetCheckResult budgetCheck = null;
@@ -490,6 +513,150 @@ namespace WebApplication2.cls
             }
         }
 
+        /// <summary>
+        /// Band size for POS drawer-prefixed invoice numbers:
+        /// InvoiceNo = CashDrawerID * BandSize + sequence (1..BandSize-1).
+        /// </summary>
+        public const int PosInvoiceNumberBandSize = 1000000;
+
+        public static int BuildPosDrawerInvoiceNumber(int cashDrawerId, int sequence)
+        {
+            if (cashDrawerId <= 0) throw new ArgumentOutOfRangeException(nameof(cashDrawerId));
+            if (cashDrawerId > 2147)
+                throw new ArgumentOutOfRangeException(nameof(cashDrawerId),
+                    "Cash drawer id is too large for prefixed invoice numbers.");
+            if (sequence <= 0 || sequence >= PosInvoiceNumberBandSize)
+                throw new ArgumentOutOfRangeException(nameof(sequence));
+            return checked(cashDrawerId * PosInvoiceNumberBandSize + sequence);
+        }
+
+        public static int GetPosDrawerIdFromInvoiceNumber(int invoiceNo)
+        {
+            if (invoiceNo <= 0) return 0;
+            return invoiceNo / PosInvoiceNumberBandSize;
+        }
+
+        public static int GetPosSequenceFromInvoiceNumber(int invoiceNo)
+        {
+            if (invoiceNo <= 0) return 0;
+            return invoiceNo % PosInvoiceNumberBandSize;
+        }
+
+        public static string FormatPosInvoiceNumberDisplay(int invoiceNo)
+        {
+            int drawerId = GetPosDrawerIdFromInvoiceNumber(invoiceNo);
+            int seq = GetPosSequenceFromInvoiceNumber(invoiceNo);
+            if (drawerId <= 0 || seq <= 0) return Simulate.String(invoiceNo);
+            return drawerId.ToString() + "-" + seq.ToString();
+        }
+
+        /// <summary>
+        /// Validate client-supplied POS invoice number is in the cash drawer's band and unused.
+        /// Assigns <see cref="DBInvoiceHeader.InvoiceNo"/> on success; returns error message on failure.
+        /// </summary>
+        public string ValidateAndAssignPosDrawerInvoiceNumber(
+            DBInvoiceHeader header, int requestedInvoiceNo, int companyId, SqlTransaction trn)
+        {
+            if (header == null) return "Invalid invoice header.";
+            int cashDrawerId = Simulate.Integer32(header.CashID);
+            if (cashDrawerId <= 0)
+                return "Cash drawer is required for POS invoice numbers.";
+            if (requestedInvoiceNo <= 0)
+                return "POS invoice number must be greater than zero.";
+
+            int expectedPrefix = cashDrawerId;
+            int actualPrefix = GetPosDrawerIdFromInvoiceNumber(requestedInvoiceNo);
+            int sequence = GetPosSequenceFromInvoiceNumber(requestedInvoiceNo);
+            if (actualPrefix != expectedPrefix || sequence <= 0)
+            {
+                return "Invoice number " + requestedInvoiceNo
+                    + " is not in cash drawer " + cashDrawerId + " range.";
+            }
+
+            if (InvoiceNumberExists(
+                    requestedInvoiceNo,
+                    Simulate.Integer32(header.InvoiceTypeID),
+                    Simulate.Integer32(header.BranchID),
+                    companyId,
+                    trn))
+            {
+                return "Invoice number " + requestedInvoiceNo + " already exists.";
+            }
+
+            header.InvoiceNo = requestedInvoiceNo;
+            return null;
+        }
+
+        public bool InvoiceNumberExists(
+            int invoiceNo, int invoiceTypeId, int branchId, int companyId, SqlTransaction trn = null)
+        {
+            try
+            {
+                clsSQL clsSQL = new clsSQL();
+                SqlParameter[] prm =
+                {
+                    new SqlParameter("@InvoiceNo", SqlDbType.Int) { Value = invoiceNo },
+                    new SqlParameter("@InvoiceTypeID", SqlDbType.Int) { Value = invoiceTypeId },
+                    new SqlParameter("@BranchID", SqlDbType.Int) { Value = branchId },
+                    new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
+                };
+                object result = clsSQL.ExecuteScalar(
+                    @"SELECT TOP 1 1 FROM tbl_InvoiceHeader WITH (UPDLOCK, HOLDLOCK)
+                      WHERE InvoiceNo = @InvoiceNo
+                        AND (CompanyID = @CompanyID OR @CompanyID = 0)
+                        AND (BranchID = @BranchID OR @BranchID = 0)
+                        AND (InvoiceTypeID = @InvoiceTypeID OR @InvoiceTypeID = 0)",
+                    prm,
+                    clsSQL.CreateDataBaseConnectionString(companyId),
+                    trn);
+                return result != null && result != DBNull.Value;
+            }
+            catch
+            {
+                return true; // fail closed — treat as exists so insert is rejected safely
+            }
+        }
+
+        /// <summary>
+        /// Highest InvoiceNo already used in the cash drawer band for this company/branch/type.
+        /// Returns 0 when the band is empty (client should start at drawerId * BandSize + 1).
+        /// </summary>
+        public int SelectMaxInvoiceNumberInDrawerBand(
+            int invoiceTypeId, int branchId, int companyId, int cashDrawerId, SqlTransaction trn = null)
+        {
+            if (cashDrawerId <= 0) return 0;
+            int bandMin = cashDrawerId * PosInvoiceNumberBandSize;
+            int bandMax = bandMin + PosInvoiceNumberBandSize - 1;
+            try
+            {
+                clsSQL clsSQL = new clsSQL();
+                SqlParameter[] prm =
+                {
+                    new SqlParameter("@InvoiceTypeID", SqlDbType.Int) { Value = invoiceTypeId },
+                    new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
+                    new SqlParameter("@BranchID", SqlDbType.Int) { Value = branchId },
+                    new SqlParameter("@BandMin", SqlDbType.Int) { Value = bandMin },
+                    new SqlParameter("@BandMax", SqlDbType.Int) { Value = bandMax },
+                };
+                DataTable dt = clsSQL.ExecuteQueryStatement(
+                    @"SELECT MAX(InvoiceNo) FROM tbl_InvoiceHeader WITH (UPDLOCK, HOLDLOCK)
+                      WHERE (CompanyID = @CompanyID OR @CompanyID = 0)
+                        AND (BranchID = @BranchID OR @BranchID = 0)
+                        AND (InvoiceTypeID = @InvoiceTypeID OR @InvoiceTypeID = 0)
+                        AND InvoiceNo >= @BandMin AND InvoiceNo <= @BandMax",
+                    clsSQL.CreateDataBaseConnectionString(companyId),
+                    prm,
+                    trn);
+                if (dt != null && dt.Rows.Count > 0)
+                    return Simulate.Integer32(dt.Rows[0][0]);
+                return 0;
+            }
+            catch
+            {
+                throw;
+            }
+        }
+
         public int SelectMaxInvoiceNumber( int InvoiceTypeID, int BranchID, int CompanyID, SqlTransaction trn = null)
         {
             try
@@ -630,6 +797,8 @@ and cast( tbl_InvoiceHeader.InvoiceDate as date) between  cast(@date1 as date) a
                     new SqlParameter("@HeaderDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.HeaderDiscount },
                     new SqlParameter("@TotalDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.TotalDiscount },
                     new SqlParameter("@TotalInvoice", SqlDbType.Decimal) { Value = DbInvoiceHeader.TotalInvoice },
+                    new SqlParameter("@PackingAmount", SqlDbType.Decimal) { Value = DbInvoiceHeader.PackingAmount },
+                    new SqlParameter("@RoundingDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.RoundingDiscount },
                     new SqlParameter("@RefNo", SqlDbType.NVarChar,-1) { Value = DbInvoiceHeader.RefNo },
                     new SqlParameter("@RelatedInvoiceGuid", SqlDbType.UniqueIdentifier) { Value = DbInvoiceHeader.RelatedInvoiceGuid },
                     new SqlParameter("@CashID", SqlDbType.Int) { Value = DbInvoiceHeader.CashID },
@@ -653,12 +822,12 @@ and cast( tbl_InvoiceHeader.InvoiceDate as date) between  cast(@date1 as date) a
             };
 
                 string a = @"insert into tbl_invoiceHeader (InvoiceNo,InvoiceDate,PaymentMethodID,BranchID,Note,BusinessPartnerID,StoreID
-,InvoiceTypeID,IsCounted,JVGuid,TotalTax,HeaderDiscount,TotalDiscount,TotalInvoice,RefNo,RelatedInvoiceGuid
+,InvoiceTypeID,IsCounted,JVGuid,TotalTax,HeaderDiscount,TotalDiscount,TotalInvoice,PackingAmount,RoundingDiscount,RefNo,RelatedInvoiceGuid
 ,CashID,BankID,POSDayGuid,POSSessionGuid,AccountID,CompanyID,CreationUserID,CreationDate,tableID,
 status,CurrencyID,CurrencyRate,CurrencyBaseAmount,DocumentStatus,ClientRequestId)  
 OUTPUT INSERTED.Guid  
 values (@InvoiceNo,@InvoiceDate,@PaymentMethodID,@BranchID,@Note,@BusinessPartnerID,@StoreID
-,@InvoiceTypeID,@IsCounted,@JVGuid,@TotalTax,@HeaderDiscount,@TotalDiscount,@TotalInvoice,@RefNo,@RelatedInvoiceGuid
+,@InvoiceTypeID,@IsCounted,@JVGuid,@TotalTax,@HeaderDiscount,@TotalDiscount,@TotalInvoice,@PackingAmount,@RoundingDiscount,@RefNo,@RelatedInvoiceGuid
 ,@CashID,@BankID,@POSDayGuid,@POSSessionGuid,@AccountID,@CompanyID,@CreationUserID,@CreationDate,@tableID,@status
 ,@CurrencyID,@CurrencyRate,@CurrencyBaseAmount,@DocumentStatus,@ClientRequestId)";
                 clsSQL clsSQL = new clsSQL();
@@ -709,6 +878,8 @@ values (@InvoiceNo,@InvoiceDate,@PaymentMethodID,@BranchID,@Note,@BusinessPartne
                     new SqlParameter("@HeaderDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.HeaderDiscount },
                     new SqlParameter("@TotalDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.TotalDiscount },
                     new SqlParameter("@TotalInvoice", SqlDbType.Decimal) { Value = DbInvoiceHeader.TotalInvoice },
+                    new SqlParameter("@PackingAmount", SqlDbType.Decimal) { Value = DbInvoiceHeader.PackingAmount },
+                    new SqlParameter("@RoundingDiscount", SqlDbType.Decimal) { Value = DbInvoiceHeader.RoundingDiscount },
                     new SqlParameter("@RefNo", SqlDbType.NVarChar,-1) { Value = DbInvoiceHeader.RefNo },
                     new SqlParameter("@RelatedInvoiceGuid", SqlDbType.UniqueIdentifier) { Value = DbInvoiceHeader.RelatedInvoiceGuid },
                     new SqlParameter("@CashID", SqlDbType.Int) { Value = DbInvoiceHeader.CashID },
@@ -738,7 +909,7 @@ values (@InvoiceNo,@InvoiceDate,@PaymentMethodID,@BranchID,@Note,@BusinessPartne
 
  InvoiceNo =@InvoiceNo,InvoiceDate=@InvoiceDate,PaymentMethodID=@PaymentMethodID,BranchID=@BranchID,Note=@Note,BusinessPartnerID=@BusinessPartnerID,StoreID=@StoreID
 ,InvoiceTypeID=@InvoiceTypeID,IsCounted=@IsCounted, TotalTax=@TotalTax,HeaderDiscount=@HeaderDiscount,TotalDiscount=@TotalDiscount
-,TotalInvoice=@TotalInvoice,RefNo=@RefNo,RelatedInvoiceGuid=@RelatedInvoiceGuid
+,TotalInvoice=@TotalInvoice,PackingAmount=@PackingAmount,RoundingDiscount=@RoundingDiscount,RefNo=@RefNo,RelatedInvoiceGuid=@RelatedInvoiceGuid
 ,CashID=@CashID,  BankID=@BankID, tableID=@tableID, status=@status,CurrencyID=@CurrencyID , CurrencyRate=@CurrencyRate,
 CurrencyBaseAmount=@CurrencyBaseAmount,
 
@@ -836,6 +1007,15 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
                         JVGuid = Simulate.String(dtInvoiceHeader.Rows[0]["JVGuid"]);
 
+                    }
+                    decimal packingAmount = 0;
+                    decimal roundingDiscount = 0;
+                    if (dtInvoiceHeader != null && dtInvoiceHeader.Rows.Count > 0)
+                    {
+                        if (dtInvoiceHeader.Columns.Contains("PackingAmount"))
+                            packingAmount = Simulate.decimal_(dtInvoiceHeader.Rows[0]["PackingAmount"]);
+                        if (dtInvoiceHeader.Columns.Contains("RoundingDiscount"))
+                            roundingDiscount = Simulate.decimal_(dtInvoiceHeader.Rows[0]["RoundingDiscount"]);
                     }
 
                     DataTable dtMaxJVNumber = clsJournalVoucherHeader.SelectMaxJVNo(JVGuid, InvoiceType, CompanyID, trn);
@@ -935,6 +1115,11 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
                         }
                         TotalDiscount = TotalDiscount + HeaderDiscount;
+                        if (InvoiceType == (int)clsEnum.VoucherType.POSSalesInvoice ||
+                            InvoiceType == (int)clsEnum.VoucherType.POSSalesInvoicereturn)
+                        {
+                            TotalDiscount = TotalDiscount + roundingDiscount;
+                        }
                         int businessPartnerAccount = CustomerAccount;
                         clsBusinessPartner clsBusinessPartner = new clsBusinessPartner();
                         DataTable dtbusinesspartnerType = clsBusinessPartner.SelectBusinessPartner(businessPartnerID, 0, "", "", "", "", -1, CompanyID);
@@ -1019,58 +1204,58 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                             Debit,
+                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                             Debit,
                              0,//                    Credit
-                          (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                             CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),
+                          (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                             CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),
                               BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "",trn);
                             }
                             //===========================================
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                          0,//                             Debit,
-                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                    Credit
-                           (  0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                               CurrencyID, CurrencyRate,( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                    Credit
+                           (  0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                               CurrencyID, CurrencyRate,( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                                   BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
-                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                             Debit,
+                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                             Debit,
                                  0,//                    Credit
-                               (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                                  CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),
+                               (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                                  CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),
                                  BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                          0,//                             Debit,
-                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                    Credit
-                             (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                             CurrencyID, CurrencyRate,( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                    Credit
+                             (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                             CurrencyID, CurrencyRate,( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                              BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
-                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                             Debit,
+                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                             Debit,
                                  0,//                    Credit
-                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),
+                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),
                                 BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1140,66 +1325,75 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, SalesDiscountAcc, 0,
                      TotalDiscount ,//                             Debit,
                              0,//                    Credit
-                           TotalDiscount ,//              Total,
+                            TotalDiscount ,//              Total,
                             CurrencyID, CurrencyRate, TotalDiscount / CurrencyRate,
+                              BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
+                            }
+                            if (packingAmount > 0)
+                            {
+                                clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, SalesInvoiceAcc, 0,
+                              0,
+                              packingAmount,
+                              (0 - packingAmount),
+                              CurrencyID, CurrencyRate, (0 - packingAmount) / CurrencyRate,
                               BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                             }
                             //===========================================
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//                             Debit,
+                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//                             Debit,
                              0,//                    Credit
-                           ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//              Total,
-                             CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) / CurrencyRate,
+                           ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//              Total,
+                             CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) / CurrencyRate,
                               BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                             }
                             //===========================================
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                          0,//                             Debit,
-                              (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//                    Credit
-                            ( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) ,//              Total,
-                               CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) / CurrencyRate,
+                              (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//                    Credit
+                            ( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) ,//              Total,
+                               CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) / CurrencyRate,
                                   BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
-                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//                             Debit,
+                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//                             Debit,
                                  0,//                    Credit
-                             (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//              Total,
-                                  CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) / CurrencyRate,
+                             (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//              Total,
+                                  CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) / CurrencyRate,
                                  BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                          0,//                             Debit,
-                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//                    Credit
-                            ( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) ,//              Total,
-                             CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) / CurrencyRate,
+                               ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//                    Credit
+                            ( 0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) ,//              Total,
+                             CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) / CurrencyRate,
                              BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
-                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),//                             Debit,
+                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),//                             Debit,
                                  0,//                    Credit
-                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) ,//              Total,
-                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) / CurrencyRate,
+                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) ,//              Total,
+                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) / CurrencyRate,
                                 BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1281,68 +1475,68 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
 
                              0,//                  Debit  
-                                  (   TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//    Credit                         ,
-                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))
+                                  (   TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//    Credit                         ,
+                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))
                           ,
                          BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                             }
                             //===========================================
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//  Debit                 
+                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)
                                  ,
                                BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
                         0,//                 Debit   
-                                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Credit               ,
+                                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
                                  CurrencyID, CurrencyRate,
-                                 (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) ,
+                                 (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) ,
                                  BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//  Debit                 
+                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)
                                 ,
                                BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
                         0,//                 Debit   
-                                      (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Credit               ,
+                                      (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))* CurrencyRate,//              Total,
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))* CurrencyRate,//              Total,
                                  CurrencyID, CurrencyRate,
-                                 (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))  
+                                 (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))  
                                  , BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1419,67 +1613,76 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
                            CurrencyID, CurrencyRate, (0 - TotalDiscount)/CurrencyRate,
                           BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                             }
+                            if (packingAmount > 0)
+                            {
+                                clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, SalesRefundAcc, 0,
+                              packingAmount,
+                              0,
+                              packingAmount,
+                              CurrencyID, CurrencyRate, packingAmount / CurrencyRate,
+                              BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
+                            }
                             //===========================================
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
 
                              0,//                  Debit  
-                                     TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount,//    Credit                         ,
-                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),//              Total,
-                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))/CurrencyRate,
+                                     TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount,//    Credit                         ,
+                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),//              Total,
+                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))/CurrencyRate,
                          BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                             }
                             //===========================================
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                         TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount,//  Debit                 
+                         TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),//              Total,
-                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)/CurrencyRate,
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),//              Total,
+                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)/CurrencyRate,
                                BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
                         0,//                 Debit   
-                                        TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount,//              Credit               ,
+                                        TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),//              Total,
-                                 CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))/CurrencyRate,
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),//              Total,
+                                 CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))/CurrencyRate,
                                  BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                         TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount,//  Debit                 
+                         TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),//              Total,
-                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)/CurrencyRate,
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),//              Total,
+                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)/CurrencyRate,
                                BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
                         0,//                 Debit   
-                                        TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount,//              Credit               ,
+                                        TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),//              Total,
-                                 CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))/CurrencyRate
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),//              Total,
+                                 CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))/CurrencyRate
                                  , BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1541,15 +1744,15 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount,
                                     businessPartnerID,
 
                              0,//                  Debit  
-                                   (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//    Credit                         ,
-                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                           CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                                   (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//    Credit                         ,
+                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                           CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                           BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId,"", trn);
                             }
                             //===========================================
@@ -1558,49 +1761,49 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//  Debit                 
+                         (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount), BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId,"", trn);
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                               CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount), BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId,"", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
                         0,//                 Debit   
-                                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Credit               ,
+                                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                          CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                          BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId,"", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
-                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//  Debit                 
+                        ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//  Debit                 
                                         0,//                         Credit    ,
 
-                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)
+                              (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                                 CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)
                                  , BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
                         0,//                 Debit   
-                                      (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount )* CurrencyRate,//              Credit               ,
+                                      (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount )* CurrencyRate,//              Credit               ,
 
-                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                                CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount))
+                         (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                                CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount))
                                 , BranchID, CostCenterID, VoucherDate, Notes, CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1664,63 +1867,63 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Customer ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
 
-                         (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                  Debit  
+                         (  TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                  Debit  
                                0,     //    Credit                         ,
-                        (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                       CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),
+                        (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                       CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),
                        BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                             }
                             //===========================================
                             if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Cash)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                               0,  //  Debit                 
-                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                         Credit    ,
+                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                         Credit    ,
 
-                     (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                    CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                     (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                    CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                   BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, CashAccount, cashID,
-                                 ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,  //                 Debit   
+                                 ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,  //                 Debit   
                                    0,//              Credit               ,
 
-                           (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)
+                           (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                                CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)
                                 , BranchID, 0, VoucherDate, "", CompanyID, CreationUserId,"", trn);
                                 }
 
                             }
                             else if (PaymentMethodTypeID == (int)clsEnum.PaymentMethod.Bank)
                             {    // Credit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, businessPartnerAccount, businessPartnerID,
                               0,  //  Debit                 
-                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                         Credit    ,
+                              ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                         Credit    ,
 
-                     (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                               CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                     (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                               CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                                BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
                                 // Debit  Cash ID 
-                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                                if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                                 {
                                     clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, BankAccount, bankID,
-                                 ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,  //                 Debit   
+                                 ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,  //                 Debit   
                                    0,//              Credit               ,
 
-                           (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),//              Total,
-                                  CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount),
+                           (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),//              Total,
+                                  CurrencyID, CurrencyRate, (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount),
                                  BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "", trn);
                                 }
 
@@ -1781,13 +1984,13 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Account ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, AccountID, 0,
-                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                             Debit,
+                    ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                             Debit,
                              0,//                    Credit
-                           ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//              Total,
-                               CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount), BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "",trn);
+                           ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//              Total,
+                               CurrencyID, CurrencyRate,( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount), BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "",trn);
                             }
 
                         }
@@ -1844,13 +2047,13 @@ POSDayGuid=@POSDayGuid,POSSessionGuid=@POSSessionGuid,AccountID=@AccountID,Modif
 
 
                             // Debit Account ID 
-                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) > 0)
+                            if ((TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) > 0)
                             {
                                 clsJournalVoucherDetails.InsertJournalVoucherDetails(JVGuid, 0, AccountID, 0,
                         0, //                             Debit,
-                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount) * CurrencyRate,//                    Credit
-                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)) * CurrencyRate,//              Total,
-                            CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount)),
+                       ( TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount) * CurrencyRate,//                    Credit
+                        (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)) * CurrencyRate,//              Total,
+                            CurrencyID, CurrencyRate, (0 - (TotalSales + TotalSalesTax + TotalSalesSpecialTax - TotalDiscount + packingAmount)),
                             BranchID, 0, VoucherDate, "", CompanyID, CreationUserId, "",trn);
                             }
 
@@ -2281,6 +2484,8 @@ WHERE Guid = @Guid AND (CompanyID = @CompanyID OR @CompanyID = 0)",
         public decimal HeaderDiscount { get; set; }
         public decimal TotalDiscount { get; set; }
         public decimal TotalInvoice { get; set; }
+        public decimal PackingAmount { get; set; }
+        public decimal RoundingDiscount { get; set; }
 
         public string RefNo { get; set; }
         public Guid RelatedInvoiceGuid { get; set; }

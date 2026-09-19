@@ -47,6 +47,7 @@ namespace WebApplication2.cls.Reports
         public const string PageCashVoucherCheque = "CashVoucherChequeReport";
         public const string PageFinancingHeader = "FinancingHeaderAdd";
         public const string PagePaymentInstallmentTree = "PaymentInstallmentTreeReport";
+        public const string PagePaymentInstallmentDetail = "PaymentInstallmentDetailReport";
         public const string PagePOSXZ = "POSXZReport";
         public const string PagePOSSalesByCashier = "POSSalesByCashierReport";
         public const string PagePOSSalesByHour = "POSSalesByHourReport";
@@ -342,6 +343,14 @@ namespace WebApplication2.cls.Reports
                 AName = "تقرير الدفعات والأقساط - افتراضي",
                 EName = "Payment vs Installment - Default",
                 FrxFileName = "rptPaymentInstallmentTree",
+            },
+            new DefaultTransactionReportDefinition
+            {
+                PageName = PagePaymentInstallmentDetail,
+                ReportName = "DefaultPaymentInstallmentDetail",
+                AName = "تقرير تفاصيل الدفعات والأقساط - افتراضي",
+                EName = "Payment Installment Detail - Default",
+                FrxFileName = "rptPaymentInstallmentDetail",
             },
             new DefaultTransactionReportDefinition
             {

@@ -141,6 +141,17 @@ WHERE (ID = @Id OR @Id = 0)
                     con,
                     parameters.ToArray());
 
+                // Login/company search (Id == 0) does not need logo blobs. They are
+                // multi‑MB base64 payloads and crash older Flutter clients with
+                // FormatException during json/base64 decode.
+                if (Id == 0 && dt != null && dt.Columns.Contains("Logo"))
+                {
+                    foreach (DataRow row in dt.Rows)
+                    {
+                        row["Logo"] = DBNull.Value;
+                    }
+                }
+
                 return dt;
             }
             catch (Exception)

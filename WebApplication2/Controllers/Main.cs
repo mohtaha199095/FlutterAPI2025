@@ -163,7 +163,8 @@ namespace WebApplication2.Controllers
                 logger,
                 adminEmail,
                 otpCode,
-                clsAdminSession.OtpExpiryMinutes);
+                clsAdminSession.OtpExpiryMinutes,
+                out string smtpError);
 
             bool exposeDevOtp = !emailSent
                 && clsPasswordResetEmailSender.ShouldExposeOtpInApiResponse(configuration, environment);
@@ -171,9 +172,15 @@ namespace WebApplication2.Controllers
             clsAdminAuditLog.Write(
                 "LoginOtpSent",
                 adminUser,
-                emailSent ? $"OTP emailed to {clsAdminSession.MaskEmail(adminEmail)}" : "OTP generated (SMTP off)",
+                emailSent
+                    ? $"OTP emailed to {clsAdminSession.MaskEmail(adminEmail)}"
+                    : $"SMTP send failed: {smtpError}",
                 clientIp,
-                true);
+                emailSent);
+
+            string failMessage = string.IsNullOrWhiteSpace(smtpError)
+                ? "Could not email the verification code. Unblock Zoho at https://mail.zoho.com/UnblockMe then retry."
+                : $"Could not email the verification code. {smtpError}";
 
             return Json(new
             {
@@ -183,7 +190,8 @@ namespace WebApplication2.Controllers
                 emailHint = clsAdminSession.MaskEmail(adminEmail),
                 message = emailSent
                     ? $"Verification code sent to {clsAdminSession.MaskEmail(adminEmail)}."
-                    : "Verification code created. Email is not configured — use the code shown below (development) or in the API console.",
+                    : failMessage,
+                smtpError = emailSent ? null : smtpError,
                 devOtp = exposeDevOtp ? otpCode : null
             });
         }
@@ -4459,6 +4467,96 @@ ModelID in (select ModelID from tbl_UserAuthorizationModels where CompanyID = @C
             }
         }
 
+        /// <summary>
+        /// Bootstrap / refresh local POS invoice number counters.
+        /// Returns the highest InvoiceNo in CashDrawerID * 1_000_000 band (0 if empty).
+        /// </summary>
+        [HttpGet]
+        [Route("SelectMaxInvoiceNumberInDrawerBand")]
+        public IActionResult SelectMaxInvoiceNumberInDrawerBand(
+            int companyID, int branchID, int invoiceTypeID, int cashDrawerID)
+        {
+            try
+            {
+                int maxNo = new clsInvoiceHeader().SelectMaxInvoiceNumberInDrawerBand(
+                    invoiceTypeID, branchID, companyID, cashDrawerID);
+                return Ok(new
+                {
+                    success = true,
+                    data = maxNo,
+                    cashDrawerID,
+                    bandSize = clsInvoiceHeader.PosInvoiceNumberBandSize,
+                    nextInvoiceNo = maxNo > 0
+                        ? maxNo + 1
+                        : (cashDrawerID > 0
+                            ? cashDrawerID * clsInvoiceHeader.PosInvoiceNumberBandSize + 1
+                            : 0),
+                    display = maxNo > 0
+                        ? clsInvoiceHeader.FormatPosInvoiceNumberDisplay(maxNo)
+                        : "",
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(ApiResponse<string>.Fail(ex.Message));
+            }
+        }
+
+        /// <summary>
+        /// Download POS invoice FastReport layout for desktop local print cache.
+        /// Resolves DefaultInvoicePOS (or file fallback) and returns XML + content hash.
+        /// </summary>
+        [HttpGet]
+        [Route("GetPosInvoiceLayout")]
+        public IActionResult GetPosInvoiceLayout(int CompanyID, int UserId)
+        {
+            try
+            {
+                clsTransactionReportPrint printer = new clsTransactionReportPrint();
+                printer.TryEnsureTransactionReportSchemaPublic(CompanyID);
+                printer.EnsureAllDefaultTransactionReports(CompanyID, UserId);
+
+                var config = printer.ResolveInvoiceReportPosLayout(CompanyID);
+                string xml;
+                if (config.Id > 0)
+                {
+                    xml = printer.GetFrxXmlForTransactionReport(config.Id, CompanyID, UserId);
+                }
+                else
+                {
+                    string frxName = string.IsNullOrWhiteSpace(config.FastReportFileName)
+                        ? clsTransactionReportPrint.DefaultInvoicePosFrxFileName
+                        : config.FastReportFileName;
+                    string path = new clsReports().getMyPath(frxName, CompanyID);
+                    if (!System.IO.File.Exists(path))
+                        return BadRequest(ApiResponse<string>.Fail("POS invoice layout not found."));
+                    xml = System.IO.File.ReadAllText(path, Encoding.UTF8);
+                }
+
+                xml = clsTransactionReportPrint.StripFrxBom(xml ?? "");
+                string hash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(xml);
+                    hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                }
+
+                return Ok(new
+                {
+                    success = true,
+                    transactionReportId = config.Id,
+                    reportName = config.ReportName,
+                    fastReportFileName = config.FastReportFileName,
+                    hash,
+                    frxXml = xml,
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(ApiResponse<string>.Fail(ex.Message));
+            }
+        }
+
         [HttpGet]
         [Route("SelectInvoicePDF")]
         public IActionResult SelectInvoicePDF(
@@ -5637,10 +5735,11 @@ decimal BaseFactor,
             , int invoiceTypeID, bool isCounted, string note, int companyID,
             decimal totalTax, string pOSDayGuid, string relatedInvoiceGuid,
             decimal totalDiscount, int paymentMethodID,
-            string pOSSessionGuid, decimal totalInvoice,
+            string pOSSessionGuid,             decimal totalInvoice,
             DateTime invoiceDate, int creationUserId, int accountID, int tableID, int status,
               int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
-            [FromBody] string DetailsList, string clientRequestId = null, string BudgetOverrideReason = "", int costCenterID = 0)
+            [FromBody] string DetailsList, string clientRequestId = null, string BudgetOverrideReason = "", int costCenterID = 0,
+            decimal packingAmount = 0, decimal roundingDiscount = 0)
 
         {
 
@@ -5661,7 +5760,8 @@ decimal BaseFactor,
            pOSSessionGuid, totalInvoice,
            invoiceDate, creationUserId, accountID, tableID, status,
              CurrencyID, CurrencyBaseAmount, CurrencyRate,
-           DetailsList, trn, false, clientRequestId, BudgetOverrideReason);
+           DetailsList, trn, false, clientRequestId, BudgetOverrideReason,
+           packingAmount, roundingDiscount);
                     if (!result.Success)
                     {
                         trn.Rollback();
@@ -5732,7 +5832,7 @@ decimal BaseFactor,
             string pOSSessionGuid, decimal totalInvoice,
             DateTime invoiceDate, int modificationUserID, string guid, int accountID,int compnayid,int tableID,int status,
               int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
-            [FromBody] string DetailsList)
+            [FromBody] string DetailsList, decimal packingAmount = 0, decimal roundingDiscount = 0)
         {
 
 
@@ -5777,6 +5877,8 @@ decimal BaseFactor,
                     PaymentMethodID = paymentMethodID,
                     POSSessionGuid = Simulate.Guid(pOSSessionGuid),
                     TotalInvoice = totalInvoice,
+                    PackingAmount = packingAmount,
+                    RoundingDiscount = roundingDiscount,
                     AccountID = accountID,
                     Guid = Simulate.Guid(guid),
                 };
@@ -10839,6 +10941,164 @@ MainTypeID, ProfitAccount, IsStopBP,
                     report,
                     clsTransactionReportDefaults.PagePaymentInstallmentTree,
                     "rptPaymentInstallmentTree",
+                    CompanyID,
+                    UserID);
+
+                BindPosStyleReportData(report, ds);
+                try
+                {
+                    var dataSrc = report.GetDataSource("DataTable1");
+                    if (dataSrc != null)
+                    {
+                        dataSrc.GetType().GetProperty("Enabled")?.SetValue(dataSrc, true);
+                        var tableProp = dataSrc.GetType().GetProperty("Table");
+                        if (tableProp != null && tableProp.CanWrite)
+                            tableProp.SetValue(dataSrc, print);
+                    }
+                }
+                catch { }
+
+                report.SetParameterValue("report.FromDate", Date1.ToString("yyyy-MM-dd"));
+                report.SetParameterValue("report.ToDate", Date2.ToString("yyyy-MM-dd"));
+                report.SetParameterValue(
+                    "report.Name",
+                    string.IsNullOrWhiteSpace(customerName) ? BusinessPartnerID.ToString() : customerName);
+                report.SetParameterValue("report.EMPCode", empCode);
+                FastreportStanderdParameters(report, UserID, CompanyID);
+                report.Prepare();
+                return FastreporttoPDF(report);
+            }
+            catch (Exception)
+            {
+                throw;
+            }
+        }
+
+        [HttpGet]
+        [Route("SelectCustomerPaymentInstallmentDetailPDF")]
+        public IActionResult SelectCustomerPaymentInstallmentDetailPDF(
+            int BusinessPartnerID,
+            DateTime Date1,
+            DateTime Date2,
+            int CompanyID,
+            int UserID,
+            string PaymentJVDetailsGuid = "",
+            int PaymentJVNumber = 0)
+        {
+            try
+            {
+                FastReport.Utils.Config.WebMode = true;
+                clsReconciliation clsReconciliation = new clsReconciliation();
+                DataTable src = clsReconciliation.SelectCustomerPaymentInstallmentTree(
+                    BusinessPartnerID,
+                    Date1,
+                    Date2,
+                    CompanyID);
+
+                DataTable print = new DataTable("DataTable1");
+                print.Columns.Add("Index", typeof(string));
+                print.Columns.Add("CustomerName", typeof(string));
+                print.Columns.Add("EmpCode", typeof(string));
+                print.Columns.Add("PaymentVoucherDate", typeof(string));
+                print.Columns.Add("PaymentJVTypeName", typeof(string));
+                print.Columns.Add("PaymentJVNumber", typeof(string));
+                print.Columns.Add("PaymentAmount", typeof(decimal));
+                print.Columns.Add("InstallmentDueDate", typeof(string));
+                print.Columns.Add("InstallmentNote", typeof(string));
+                print.Columns.Add("InstallmentLineTotal", typeof(decimal));
+                print.Columns.Add("ReconciledAmount", typeof(decimal));
+                print.Columns.Add("ReconciliationVoucherNumber", typeof(string));
+                print.Columns.Add("FinancingVoucherNumber", typeof(string));
+                print.Columns.Add("LoanTypeName", typeof(string));
+                print.Columns.Add("Status", typeof(string));
+
+                string customerName = "";
+                string empCode = "";
+                string payGuidFilter = Simulate.String(PaymentJVDetailsGuid);
+                bool hasGuidFilter = !string.IsNullOrWhiteSpace(payGuidFilter)
+                    && !string.Equals(payGuidFilter, "00000000-0000-0000-0000-000000000000", StringComparison.OrdinalIgnoreCase);
+
+                if (src != null)
+                {
+                    int rowNo = 0;
+                    for (int i = 0; i < src.Rows.Count; i++)
+                    {
+                        string rowPayGuid = Simulate.String(src.Rows[i]["PaymentJVDetailsGuid"]);
+                        int rowPayNo = Simulate.Integer32(src.Rows[i]["PaymentJVNumber"]);
+
+                        if (hasGuidFilter)
+                        {
+                            if (!string.Equals(rowPayGuid, payGuidFilter, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                        }
+                        else if (PaymentJVNumber > 0)
+                        {
+                            if (rowPayNo != PaymentJVNumber)
+                                continue;
+                        }
+
+                        // Detail report is payment-centric: skip installment-only rows
+                        if (rowPayNo <= 0 && string.IsNullOrWhiteSpace(rowPayGuid))
+                            continue;
+
+                        if (string.IsNullOrWhiteSpace(customerName))
+                        {
+                            customerName = Simulate.String(src.Rows[i]["CustomerName"]);
+                            empCode = Simulate.String(src.Rows[i]["EmpCode"]);
+                        }
+
+                        int linkKind = Simulate.Integer32(src.Rows[i]["LinkKind"]);
+                        string status = linkKind == 1
+                            ? "Unallocated payment"
+                            : linkKind == 2
+                                ? "Unallocated installment"
+                                : "Linked";
+
+                        object payDateObj = src.Rows[i]["PaymentVoucherDate"];
+                        object dueDateObj = src.Rows[i]["InstallmentDueDate"];
+                        string payDate = (payDateObj == null || payDateObj == DBNull.Value)
+                            ? ""
+                            : Simulate.StringToDate(payDateObj).ToString("yyyy-MM-dd");
+                        string dueDate = (dueDateObj == null || dueDateObj == DBNull.Value)
+                            ? ""
+                            : Simulate.StringToDate(dueDateObj).ToString("yyyy-MM-dd");
+
+                        rowNo++;
+                        print.Rows.Add(
+                            rowNo.ToString(),
+                            Simulate.String(src.Rows[i]["CustomerName"]),
+                            Simulate.String(src.Rows[i]["EmpCode"]),
+                            payDate,
+                            Simulate.String(src.Rows[i]["PaymentJVTypeName"]),
+                            rowPayNo > 0 ? Simulate.String(rowPayNo) : "",
+                            Convert.ToDecimal(Simulate.Val(src.Rows[i]["PaymentAmount"])),
+                            dueDate,
+                            Simulate.String(src.Rows[i]["InstallmentNote"]),
+                            Convert.ToDecimal(Simulate.Val(src.Rows[i]["InstallmentLineTotal"])),
+                            Convert.ToDecimal(Simulate.Val(src.Rows[i]["ReconciledAmount"])),
+                            Simulate.Integer32(src.Rows[i]["ReconciliationVoucherNumber"]) > 0
+                                ? Simulate.String(src.Rows[i]["ReconciliationVoucherNumber"])
+                                : "",
+                            Simulate.Integer32(src.Rows[i]["FinancingVoucherNumber"]) > 0
+                                ? Simulate.String(src.Rows[i]["FinancingVoucherNumber"])
+                                : "",
+                            Simulate.String(src.Rows[i]["LoanTypeName"]),
+                            status);
+                    }
+                }
+
+                System.Data.DataSet ds = new System.Data.DataSet();
+                ds.Tables.Add(print);
+
+                FastReport.Report report = new FastReport.Report();
+                report.RegisterData(ds);
+                try { report.RegisterData(print, "DataTable1"); } catch { }
+
+                clsReports clsReports = new clsReports();
+                clsReports.LoadCompanyFastReport(
+                    report,
+                    clsTransactionReportDefaults.PagePaymentInstallmentDetail,
+                    "rptPaymentInstallmentDetail",
                     CompanyID,
                     UserID);
 
