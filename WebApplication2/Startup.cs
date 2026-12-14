@@ -77,12 +77,16 @@
 //}
 using DocumentFormat.OpenXml.Office2016.Drawing.ChartDrawing;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
  
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using System;
+using System.Net.Security;
+using System.Security.Cryptography;
 using System.Threading;
 using WebApplication2.cls;
 
@@ -157,6 +161,61 @@ namespace WebApplication2
             }
             services.AddScoped<TableService>();
             services.AddHostedService<AdminSubscriptionAlertHostedService>();
+
+            // Application name must stay fixed: changing it makes existing encrypted secrets unreadable.
+            services.AddDataProtection()
+                .SetApplicationName("MtSofts.ErpApi")
+                .AddKeyManagementOptions(o => o.XmlRepository = new clsDataProtectionKeyRepository());
+            services.AddSingleton<ISecretProtector, DataProtectionSecretProtector>();
+
+            // Card terminal payments: queue + workers + live status on /hubs/payments.
+            services.AddSignalR();
+            services.AddSingleton<SimulatorGateway>();
+            services.AddHttpClient(ApexWebGateway.HttpClientName)
+                .ConfigurePrimaryHttpMessageHandler(sp =>
+                {
+                    var logger = sp.GetRequiredService<ILogger<ApexWebGateway>>();
+                    string pin = (Configuration["CardTerminals:ApexWeb:PinnedCertSha256"] ?? "").Trim();
+                    return new System.Net.Http.SocketsHttpHandler
+                    {
+                        ConnectTimeout = TimeSpan.FromSeconds(Math.Clamp(Configuration.GetValue("CardTerminals:ApexWeb:ConnectTimeoutSec", 10), 3, 30)),
+                        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                        SslOptions = new SslClientAuthenticationOptions
+                        {
+                            RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
+                            {
+                                if (errors == SslPolicyErrors.None)
+                                    return true;
+
+                                if (pin.Length > 0 && cert != null)
+                                {
+                                    string received = cert.GetCertHashString(HashAlgorithmName.SHA256);
+                                    if (string.Equals(received, pin, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        logger.LogWarning("Apex ECR cert accepted via pin despite {Errors}", errors);
+                                        return true;
+                                    }
+
+                                    logger.LogWarning("Apex ECR cert rejected: SHA256={Hash}, Errors={Errors}", received, errors);
+                                    return false;
+                                }
+
+                                // No pin configured → normal validation only (reject when errors != None).
+                                string hash = cert != null ? cert.GetCertHashString(HashAlgorithmName.SHA256) : "(null)";
+                                logger.LogWarning("Apex ECR cert rejected: SHA256={Hash}, Errors={Errors}", hash, errors);
+                                return false;
+                            }
+                        }
+                    };
+                });
+            services.AddSingleton<ApexWebGateway>();
+            services.AddSingleton<PaymentTerminalGatewayFactory>();
+            services.AddSingleton<clsCardPaymentService>();
+            services.AddHostedService<CardPaymentWorker>();
+            services.AddHostedService<PaymentRecoveryWorker>();
+            services.AddHostedService<OrphanPaymentWorker>();
+            services.AddSingleton<clsPosInvoiceWipeJobService>();
+            services.AddHostedService<PosInvoiceWipeWorker>();
         }
 
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
@@ -254,6 +313,7 @@ namespace WebApplication2
                     pattern: "FastReportDesigner/{action=Designer}/{id?}",
                     defaults: new { controller = "FastReportDesigner" });
                 endpoints.MapControllers();
+                endpoints.MapHub<PaymentsHub>("/hubs/payments");
             });
         }
     }

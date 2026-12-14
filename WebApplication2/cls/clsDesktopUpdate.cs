@@ -22,8 +22,39 @@ namespace WebApplication2.cls
 
         private string MainCon => _sql.MainDataBaseconString;
 
-        public DataTable SelectDevices(int companyId, string search, int topN, int offset, bool staleOnly = false)
+        private static volatile bool _queueColumnsEnsured;
+        private static readonly object _queueColumnsLock = new object();
+
+        /// <summary>
+        /// POS offline-queue status columns on tbl_DesktopDevice. Heartbeats can arrive
+        /// before any company login runs migrations, so this runs lazily (once per process).
+        /// </summary>
+        public static void EnsureQueueColumns()
         {
+            if (_queueColumnsEnsured) return;
+            lock (_queueColumnsLock)
+            {
+                if (_queueColumnsEnsured) return;
+                var sql = new clsSQL();
+                sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID('tbl_DesktopDevice') IS NOT NULL
+BEGIN
+    IF COL_LENGTH('tbl_DesktopDevice', 'CashDrawerID') IS NULL
+        ALTER TABLE tbl_DesktopDevice ADD CashDrawerID INT NULL;
+    IF COL_LENGTH('tbl_DesktopDevice', 'CashierName') IS NULL
+        ALTER TABLE tbl_DesktopDevice ADD CashierName NVARCHAR(200) NULL;
+    IF COL_LENGTH('tbl_DesktopDevice', 'PendingInvoices') IS NULL
+        ALTER TABLE tbl_DesktopDevice ADD PendingInvoices INT NULL;
+    IF COL_LENGTH('tbl_DesktopDevice', 'OldestPendingAt') IS NULL
+        ALTER TABLE tbl_DesktopDevice ADD OldestPendingAt DATETIME NULL;
+END", sql.MainDataBaseconString, null);
+                _queueColumnsEnsured = true;
+            }
+        }
+
+        public DataTable SelectDevices(int companyId, string search, int topN, int offset, bool staleOnly = false, bool unsyncedOnly = false)
+        {
+            EnsureQueueColumns();
             SqlParameter[] prm =
             {
                 new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId <= 0 ? (object)DBNull.Value : companyId },
@@ -31,6 +62,7 @@ namespace WebApplication2.cls
                 new SqlParameter("@TopN", SqlDbType.Int) { Value = topN <= 0 ? 200 : topN },
                 new SqlParameter("@Offset", SqlDbType.Int) { Value = offset < 0 ? 0 : offset },
                 new SqlParameter("@StaleOnly", SqlDbType.Bit) { Value = staleOnly },
+                new SqlParameter("@UnsyncedOnly", SqlDbType.Bit) { Value = unsyncedOnly },
             };
 
             const string sql = @"
@@ -49,6 +81,12 @@ SELECT
     D.UpdateStatus,
     D.LastSeen,
     D.LastError,
+    D.CashDrawerID,
+    D.CashierName,
+    ISNULL(D.PendingInvoices, 0) AS PendingInvoices,
+    D.OldestPendingAt,
+    CASE WHEN ISNULL(D.PendingInvoices, 0) > 0 AND D.OldestPendingAt IS NOT NULL
+         THEN DATEDIFF(minute, D.OldestPendingAt, GETDATE()) END AS OldestPendingMinutes,
     R.AppVersion AS TargetVersion,
     R.BuildNumber AS TargetBuild,
     R.Sha256 AS TargetSha256,
@@ -63,7 +101,10 @@ WHERE (@CompanyID IS NULL OR D.CompanyID = @CompanyID)
        OR CAST(D.DeviceGuid AS NVARCHAR(36)) LIKE '%' + @Search + '%'
        OR ISNULL(C.EName, C.AName) LIKE '%' + @Search + '%')
   AND (@StaleOnly = 0 OR D.LastSeen IS NULL OR D.LastSeen < DATEADD(day, -7, GETDATE()))
-ORDER BY D.LastSeen DESC, D.ID DESC
+  AND (@UnsyncedOnly = 0 OR ISNULL(D.PendingInvoices, 0) > 0)
+ORDER BY
+    CASE WHEN @UnsyncedOnly = 1 THEN D.OldestPendingAt END ASC,
+    D.LastSeen DESC, D.ID DESC
 OFFSET @Offset ROWS FETCH NEXT @TopN ROWS ONLY";
 
             return _sql.ExecuteQueryStatement(sql, MainCon, prm);
@@ -148,10 +189,22 @@ END";
             int buildNumber,
             string machineName,
             string deviceLabel,
-            string localStatus)
+            string localStatus,
+            int pendingInvoices = -1,
+            DateTime? oldestPendingAt = null,
+            int cashDrawerId = 0,
+            string cashierName = "")
         {
+            EnsureQueueColumns();
             SqlParameter[] prm =
             {
+                new SqlParameter("@PendingInvoices", SqlDbType.Int) { Value = pendingInvoices },
+                new SqlParameter("@OldestPendingAt", SqlDbType.DateTime)
+                {
+                    Value = pendingInvoices > 0 && oldestPendingAt.HasValue ? oldestPendingAt.Value : (object)DBNull.Value,
+                },
+                new SqlParameter("@CashDrawerID", SqlDbType.Int) { Value = cashDrawerId },
+                new SqlParameter("@CashierName", SqlDbType.NVarChar, 200) { Value = cashierName ?? "" },
                 new SqlParameter("@DeviceGuid", SqlDbType.UniqueIdentifier) { Value = deviceGuid },
                 new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
                 new SqlParameter("@CurrentVersion", SqlDbType.VarChar, 20) { Value = appVersion ?? "" },
@@ -167,14 +220,21 @@ IF NOT EXISTS (SELECT 1 FROM tbl_DesktopDevice WHERE DeviceGuid = @DeviceGuid)
 BEGIN
     INSERT INTO tbl_DesktopDevice
         (DeviceGuid, CompanyID, DeviceLabel, MachineName, CurrentVersion, CurrentBuild,
-         UpdateStatus, LastSeen, CreatedAt)
+         UpdateStatus, LastSeen, CreatedAt,
+         CashDrawerID, CashierName, PendingInvoices, OldestPendingAt)
     VALUES
         (@DeviceGuid, @CompanyID, @DeviceLabel, @MachineName, @CurrentVersion, @CurrentBuild,
-         'Idle', @Now, @Now);
+         'Idle', @Now, @Now,
+         NULLIF(@CashDrawerID, 0), NULLIF(@CashierName, ''),
+         CASE WHEN @PendingInvoices >= 0 THEN @PendingInvoices END, @OldestPendingAt);
 END
 ELSE
 BEGIN
     UPDATE tbl_DesktopDevice SET
+        CashDrawerID = CASE WHEN @CashDrawerID > 0 THEN @CashDrawerID ELSE CashDrawerID END,
+        CashierName = CASE WHEN @CashierName <> '' THEN @CashierName ELSE CashierName END,
+        PendingInvoices = CASE WHEN @PendingInvoices >= 0 THEN @PendingInvoices ELSE PendingInvoices END,
+        OldestPendingAt = CASE WHEN @PendingInvoices >= 0 THEN @OldestPendingAt ELSE OldestPendingAt END,
         CompanyID = CASE WHEN @CompanyID > 0 THEN @CompanyID ELSE CompanyID END,
         DeviceLabel = CASE WHEN @DeviceLabel <> '' THEN @DeviceLabel ELSE DeviceLabel END,
         MachineName = CASE WHEN @MachineName <> '' THEN @MachineName ELSE MachineName END,

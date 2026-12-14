@@ -231,6 +231,58 @@ namespace WebApplication2.cls
             return ApiResponse<string>.Ok("", "");
         }
 
+        /// <summary>
+        /// Validates an optional card terminal payment for a POS sale (inside the save transaction) and switches the
+        /// bank sub-account to the terminal's bank. Returns an error message, or null.
+        /// </summary>
+        public string CheckCardPayment(string cardPaymentTransactionGuid, int invoiceTypeID, int cashID, int paymentMethodID,
+            decimal totalInvoice, int companyID, SqlTransaction trn, ref int bankid, out Guid cardPaymentGuid,
+            Guid existingInvoiceGuid = default)
+        {
+            cardPaymentGuid = Guid.Empty;
+            if (existingInvoiceGuid != Guid.Empty)
+            {
+                DataRow linked = new clsCardPaymentTransaction().SelectCardPaymentLinkedToInvoice(existingInvoiceGuid, companyID, trn);
+                if (linked != null)
+                {
+                    // Already paid on the card terminal: an update (or a retried save) must keep the same payment.
+                    Guid linkedGuid = (Guid)linked["Guid"];
+                    if (!string.IsNullOrWhiteSpace(cardPaymentTransactionGuid) &&
+                        !(Guid.TryParse(cardPaymentTransactionGuid, out Guid requested) && requested == linkedGuid))
+                        return "This invoice is already paid by another card payment.";
+                    if (Simulate.Integer32(linked["PaymentMethodID"]) != paymentMethodID)
+                        return "This invoice was paid on the card terminal. Its payment method cannot be changed.";
+                    decimal approved = Convert.ToDecimal(linked["ApprovedAmount"], System.Globalization.CultureInfo.InvariantCulture);
+                    if (TerminalAmount.Round(totalInvoice, Simulate.Integer32(linked["CurrencyDecimals"])) != approved)
+                        return "This invoice was paid on the card terminal. Its total cannot be changed.";
+                    int linkedBank = linked["BankID"] == DBNull.Value ? 0 : Simulate.Integer32(linked["BankID"]);
+                    if (linkedBank > 0) bankid = linkedBank;
+                    return null;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(cardPaymentTransactionGuid))
+            {
+                if (invoiceTypeID != (int)clsEnum.VoucherType.POSSalesInvoice) return null;
+                object integrationType = new clsSQL().ExecuteScalar(
+                    "SELECT IntegrationType FROM tbl_PaymentMethod WHERE ID = @ID",
+                    new[] { new SqlParameter("@ID", SqlDbType.Int) { Value = paymentMethodID } },
+                    new clsSQL().CreateDataBaseConnectionString(companyID), trn);
+                return Simulate.Integer32(integrationType) == (int)clsEnum.PaymentIntegrationType.CardTerminal
+                    ? "This payment method must be paid on the card terminal. Update the POS app and try again."
+                    : null;
+            }
+            if (!Guid.TryParse(cardPaymentTransactionGuid, out cardPaymentGuid) || cardPaymentGuid == Guid.Empty)
+                return "Invalid card payment reference.";
+            if (invoiceTypeID != (int)clsEnum.VoucherType.POSSalesInvoice)
+                return "Card terminal payments can only be used on POS sales invoices.";
+
+            string error = new clsCardPaymentTransaction().CheckCardPaymentForInvoice(
+                cardPaymentGuid, cashID, paymentMethodID, totalInvoice, companyID, trn, out int terminalBankId);
+            if (error != null) return error;
+            if (terminalBankId > 0) bankid = terminalBankId;
+            return null;
+        }
+
         public ApiResponse<string> InsertInvoiceHeaderWithDetails(int branchID,int CostCenterID, int storeID, int businessPartnerID
            , int cashID, int bankid, string refNo, int invoiceNo, decimal headerDiscount
            , int invoiceTypeID, bool isCounted, string note, int companyID,
@@ -241,7 +293,7 @@ namespace WebApplication2.cls
              int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
            [FromBody] string DetailsList, SqlTransaction trn, bool bypassApprovalCheck = false,
            string clientRequestId = null, string budgetOverrideReason = "",
-           decimal packingAmount = 0, decimal roundingDiscount = 0)
+           decimal packingAmount = 0, decimal roundingDiscount = 0, string cardPaymentTransactionGuid = null)
 
         {
             try
@@ -262,6 +314,18 @@ namespace WebApplication2.cls
                     if (!string.IsNullOrWhiteSpace(existingGuid))
                         return ApiResponse<string>.Ok(existingGuid, "Invoice already saved (idempotent).");
                 }
+
+                if (Guid.TryParse(cardPaymentTransactionGuid, out Guid retriedCardGuid) && retriedCardGuid != Guid.Empty)
+                {
+                    string linkedInvoiceGuid = new clsCardPaymentTransaction().SelectLinkedInvoiceGuid(retriedCardGuid, cashID, companyID, trn);
+                    if (!string.IsNullOrEmpty(linkedInvoiceGuid))
+                        return ApiResponse<string>.Ok(linkedInvoiceGuid, "Invoice already saved (idempotent).");
+                }
+
+                string cardError = CheckCardPayment(cardPaymentTransactionGuid, invoiceTypeID, cashID, paymentMethodID,
+                    totalInvoice, companyID, trn, ref bankid, out Guid cardPaymentGuid);
+                if (cardError != null)
+                    return ApiResponse<string>.Fail(cardError);
 
                 DBInvoiceHeader dbInvoiceHeader = new DBInvoiceHeader
                 {
@@ -392,6 +456,10 @@ namespace WebApplication2.cls
                   string  invoiceGuid = clsInvoiceHeader.InsertInvoiceHeader(dbInvoiceHeader, trn, documentStatus);
                     if (string.IsNullOrWhiteSpace(invoiceGuid))
                         return ApiResponse<string>.Fail("Failed to insert invoice header.");
+
+                    if (cardPaymentGuid != Guid.Empty &&
+                        !new clsCardPaymentTransaction().LinkCardPaymentToInvoice(cardPaymentGuid, Simulate.Guid(invoiceGuid), companyID, trn))
+                        return ApiResponse<string>.Fail("Card payment could not be linked to the invoice. Please try again.");
 
 
                     
@@ -2463,8 +2531,326 @@ WHERE Guid = @Guid AND (CompanyID = @CompanyID OR @CompanyID = 0)",
             return UpdateDocumentStatus(invoiceGuid, (int)clsEnum.DocumentStatus.Posted, userId, companyId, trn);
         }
 
+        public const string PosInvoiceWipeConfirmPhrase = "DELETE POS FOREVER";
+        public const int PosInvoiceWipeMaxSpanDays = 366;
+
+        public DataTable SelectPosInvoicesForWipe(DateTime fromDate, DateTime toDate, int companyId, SqlTransaction trn = null)
+        {
+            clsSQL clsSQL = new clsSQL();
+            SqlParameter[] prm =
+            {
+                new SqlParameter("@date1", SqlDbType.DateTime) { Value = Simulate.StringToDate(fromDate) },
+                new SqlParameter("@date2", SqlDbType.DateTime) { Value = Simulate.StringToDate(toDate) },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
+                new SqlParameter("@PosSales", SqlDbType.Int) { Value = (int)VoucherType.POSSalesInvoice },
+                new SqlParameter("@PosReturn", SqlDbType.Int) { Value = (int)VoucherType.POSSalesInvoicereturn },
+            };
+            return clsSQL.ExecuteQueryStatement(@"
+SELECT Guid, InvoiceNo, InvoiceTypeID, TotalInvoice, InvoiceDate, CashID, BranchID
+FROM tbl_InvoiceHeader
+WHERE CompanyID = @CompanyID
+  AND InvoiceTypeID IN (@PosSales, @PosReturn)
+  AND CAST(InvoiceDate AS date) BETWEEN CAST(@date1 AS date) AND CAST(@date2 AS date)
+ORDER BY InvoiceDate, InvoiceNo",
+                clsSQL.CreateDataBaseConnectionString(companyId), prm, trn);
+        }
+
+        string ValidatePosWipeRange(DateTime fromDate, DateTime toDate)
+        {
+            DateTime from = Simulate.StringToDate(fromDate).Date;
+            DateTime to = Simulate.StringToDate(toDate).Date;
+            if (from > to)
+                return "From date cannot be after To date.";
+            if ((to - from).TotalDays > PosInvoiceWipeMaxSpanDays)
+                return $"Date range cannot exceed {PosInvoiceWipeMaxSpanDays} days.";
+            return null;
+        }
+
+        public ApiResponse<PosInvoiceWipePreview> PreviewPosInvoiceWipe(
+            int companyId, int userId, DateTime fromDate, DateTime toDate)
+        {
+            if (!new clsEmployee().IsEmployeeAdmin(userId, companyId))
+                return ApiResponse<PosInvoiceWipePreview>.Fail("Only admin users can preview POS invoice wipe.");
+
+            string rangeError = ValidatePosWipeRange(fromDate, toDate);
+            if (rangeError != null)
+                return ApiResponse<PosInvoiceWipePreview>.Fail(rangeError);
+
+            DataTable dt = SelectPosInvoicesForWipe(fromDate, toDate, companyId);
+            var preview = new PosInvoiceWipePreview();
+            if (dt == null || dt.Rows.Count == 0)
+                return ApiResponse<PosInvoiceWipePreview>.Ok(preview, "No POS invoices in range.");
+
+            int posSales = (int)VoucherType.POSSalesInvoice;
+            var samples = new List<string>();
+            foreach (DataRow row in dt.Rows)
+            {
+                int typeId = Simulate.Integer32(row["InvoiceTypeID"]);
+                decimal total = Simulate.Decimal(row["TotalInvoice"]);
+                int invoiceNo = Simulate.Integer32(row["InvoiceNo"]);
+                preview.Count++;
+                preview.TotalAmount += total;
+                if (typeId == posSales) preview.SalesCount++;
+                else preview.ReturnCount++;
+                if (samples.Count < 8)
+                    samples.Add(FormatPosInvoiceNumberDisplay(invoiceNo));
+            }
+            if (dt.Rows.Count > 8)
+            {
+                for (int i = Math.Max(8, dt.Rows.Count - 3); i < dt.Rows.Count; i++)
+                {
+                    string label = FormatPosInvoiceNumberDisplay(Simulate.Integer32(dt.Rows[i]["InvoiceNo"]));
+                    if (!samples.Contains(label))
+                        samples.Add(label);
+                }
+            }
+            preview.SampleInvoiceNos = string.Join(", ", samples);
+            return ApiResponse<PosInvoiceWipePreview>.Ok(preview, "OK");
+        }
+
+        public ApiResponse<PosInvoiceWipeResult> ExecutePosInvoiceWipe(
+            int companyId, int userId, DateTime fromDate, DateTime toDate, string confirmPhrase)
+        {
+            if (!new clsEmployee().IsEmployeeAdmin(userId, companyId))
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Only admin users can wipe POS invoices.");
+
+            if (!string.Equals(Simulate.String(confirmPhrase).Trim(), PosInvoiceWipeConfirmPhrase, StringComparison.Ordinal))
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Confirmation phrase is incorrect.");
+
+            string rangeError = ValidatePosWipeRange(fromDate, toDate);
+            if (rangeError != null)
+                return ApiResponse<PosInvoiceWipeResult>.Fail(rangeError);
+
+            clsSQL clsSQL = new clsSQL();
+            SqlConnection con = new SqlConnection(clsSQL.CreateDataBaseConnectionString(companyId));
+            con.Open();
+            SqlTransaction trn = con.BeginTransaction();
+            try
+            {
+                DataTable dt = SelectPosInvoicesForWipe(fromDate, toDate, companyId, trn);
+                var result = new PosInvoiceWipeResult();
+                if (dt == null || dt.Rows.Count == 0)
+                {
+                    trn.Commit();
+                    return ApiResponse<PosInvoiceWipeResult>.Ok(result, "No POS invoices in range.");
+                }
+
+                clsInvoiceDetails clsInvoiceDetails = new clsInvoiceDetails();
+                var stockDetails = new List<DBInvoiceDetails>();
+                var cardPay = new clsCardPaymentTransaction();
+
+                foreach (DataRow row in dt.Rows)
+                {
+                    string guid = Simulate.String(row["Guid"]);
+                    if (string.IsNullOrWhiteSpace(guid))
+                    {
+                        trn.Rollback();
+                        return ApiResponse<PosInvoiceWipeResult>.Fail("Invoice guid missing.");
+                    }
+
+                    DataTable dtDetails = clsInvoiceDetails.SelectInvoiceDetailsByHeaderGuid(
+                        guid, "00000000-0000-0000-0000-000000000000", companyId, trn);
+                    stockDetails.AddRange(MapInvoiceDetailsFromTable(dtDetails));
+
+                    cardPay.ClearInvoiceLink(Simulate.Guid(guid), companyId, trn);
+
+                    if (!DeleteInvoiceDetailsByHeaderGuid(guid, companyId, trn))
+                    {
+                        trn.Rollback();
+                        return ApiResponse<PosInvoiceWipeResult>.Fail(
+                            "Failed deleting POS invoice " + FormatPosInvoiceNumberDisplay(Simulate.Integer32(row["InvoiceNo"])) + ".");
+                    }
+                    result.DeletedCount++;
+                }
+
+                RefreshStockBalanceForDetails(stockDetails, companyId, trn);
+                trn.Commit();
+                return ApiResponse<PosInvoiceWipeResult>.Ok(result, "POS invoices wiped successfully.");
+            }
+            catch (Exception ex)
+            {
+                try { trn.Rollback(); } catch { }
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Wipe failed: " + ex.Message);
+            }
+            finally
+            {
+                con.Close();
+            }
+        }
+
+        public ApiResponse<PosInvoiceWipeGuidList> ListPosInvoiceWipeGuids(
+            int companyId, int userId, DateTime fromDate, DateTime toDate)
+        {
+            if (!new clsEmployee().IsEmployeeAdmin(userId, companyId))
+                return ApiResponse<PosInvoiceWipeGuidList>.Fail("Only admin users can wipe POS invoices.");
+
+            string rangeError = ValidatePosWipeRange(fromDate, toDate);
+            if (rangeError != null)
+                return ApiResponse<PosInvoiceWipeGuidList>.Fail(rangeError);
+
+            DataTable dt = SelectPosInvoicesForWipe(fromDate, toDate, companyId);
+            var list = new PosInvoiceWipeGuidList();
+            if (dt == null || dt.Rows.Count == 0)
+                return ApiResponse<PosInvoiceWipeGuidList>.Ok(list, "No POS invoices in range.");
+
+            foreach (DataRow row in dt.Rows)
+            {
+                string guid = Simulate.String(row["Guid"]);
+                if (!string.IsNullOrWhiteSpace(guid))
+                    list.Guids.Add(guid);
+            }
+            return ApiResponse<PosInvoiceWipeGuidList>.Ok(list, "OK");
+        }
+
+        public ApiResponse<PosInvoiceWipeResult> WipeOnePosInvoice(
+            int companyId, int userId, string invoiceGuid, string confirmPhrase)
+        {
+            if (!new clsEmployee().IsEmployeeAdmin(userId, companyId))
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Only admin users can wipe POS invoices.");
+
+            if (!string.Equals(Simulate.String(confirmPhrase).Trim(), PosInvoiceWipeConfirmPhrase, StringComparison.Ordinal))
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Confirmation phrase is incorrect.");
+
+            string guid = Simulate.String(invoiceGuid);
+            if (string.IsNullOrWhiteSpace(guid) || guid == "00000000-0000-0000-0000-000000000000")
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Invoice guid is required.");
+
+            try
+            {
+                return WipePosInvoicesBatch(
+                    companyId, userId, new List<string> { guid }, confirmPhrase, skipAuth: true);
+            }
+            catch (Exception ex)
+            {
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Wipe failed: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Deletes many POS invoices on one open connection/transaction.
+        /// Used by the background wipe job so production does not open a new connection per invoice.
+        /// </summary>
+        public ApiResponse<PosInvoiceWipeResult> WipePosInvoicesBatch(
+            int companyId,
+            int userId,
+            IList<string> invoiceGuids,
+            string confirmPhrase,
+            bool skipAuth = false)
+        {
+            if (!skipAuth)
+            {
+                if (!new clsEmployee().IsEmployeeAdmin(userId, companyId))
+                    return ApiResponse<PosInvoiceWipeResult>.Fail("Only admin users can wipe POS invoices.");
+
+                if (!string.Equals(Simulate.String(confirmPhrase).Trim(), PosInvoiceWipeConfirmPhrase, StringComparison.Ordinal))
+                    return ApiResponse<PosInvoiceWipeResult>.Fail("Confirmation phrase is incorrect.");
+            }
+
+            if (invoiceGuids == null || invoiceGuids.Count == 0)
+                return ApiResponse<PosInvoiceWipeResult>.Ok(new PosInvoiceWipeResult { DeletedCount = 0 }, "No invoices.");
+
+            clsSQL clsSQL = new clsSQL();
+            string conString = clsSQL.CreateDataBaseConnectionString(companyId);
+            if (string.IsNullOrWhiteSpace(conString))
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Database connection string is empty for this company.");
+
+            var result = new PosInvoiceWipeResult();
+            var stockDetails = new List<DBInvoiceDetails>();
+            var cardPay = new clsCardPaymentTransaction();
+            clsInvoiceDetails clsInvoiceDetails = new clsInvoiceDetails();
+
+            SqlConnection con = new SqlConnection(conString);
+            con.Open();
+            SqlTransaction trn = con.BeginTransaction();
+            try
+            {
+                foreach (string rawGuid in invoiceGuids)
+                {
+                    string guid = Simulate.String(rawGuid);
+                    if (string.IsNullOrWhiteSpace(guid) || guid == "00000000-0000-0000-0000-000000000000")
+                        continue;
+
+                    DataTable dt = SelectInvoiceHeaderByGuid(
+                        guid,
+                        Simulate.StringToDate("1900-01-01"),
+                        Simulate.StringToDate("2300-01-01"),
+                        0, 0, 0, companyId, trn);
+                    if (dt == null || dt.Rows.Count == 0)
+                        continue;
+
+                    int typeId = Simulate.Integer32(dt.Rows[0]["InvoiceTypeID"]);
+                    if (typeId != (int)VoucherType.POSSalesInvoice &&
+                        typeId != (int)VoucherType.POSSalesInvoicereturn)
+                    {
+                        trn.Rollback();
+                        return ApiResponse<PosInvoiceWipeResult>.Fail(
+                            "Only POS invoices can be wiped (" +
+                            FormatPosInvoiceNumberDisplay(Simulate.Integer32(dt.Rows[0]["InvoiceNo"])) + ").");
+                    }
+
+                    DataTable dtDetails = clsInvoiceDetails.SelectInvoiceDetailsByHeaderGuid(
+                        guid, "00000000-0000-0000-0000-000000000000", companyId, trn);
+                    stockDetails.AddRange(MapInvoiceDetailsFromTable(dtDetails));
+
+                    cardPay.ClearInvoiceLink(Simulate.Guid(guid), companyId, trn);
+
+                    if (!DeleteInvoiceDetailsByHeaderGuid(guid, companyId, trn))
+                    {
+                        trn.Rollback();
+                        return ApiResponse<PosInvoiceWipeResult>.Fail(
+                            "Failed deleting POS invoice " +
+                            FormatPosInvoiceNumberDisplay(Simulate.Integer32(dt.Rows[0]["InvoiceNo"])) + ".");
+                    }
+
+                    result.DeletedCount++;
+                }
+
+                try
+                {
+                    RefreshStockBalanceForDetails(stockDetails, companyId, trn);
+                }
+                catch
+                {
+                    // Invoice rows are already deleted in this transaction; stock snapshot can be rebuilt later.
+                }
+
+                trn.Commit();
+                return ApiResponse<PosInvoiceWipeResult>.Ok(result, "OK");
+            }
+            catch (Exception ex)
+            {
+                try { trn.Rollback(); } catch { }
+                return ApiResponse<PosInvoiceWipeResult>.Fail("Wipe batch failed: " + ex.Message);
+            }
+            finally
+            {
+                try { con.Close(); } catch { }
+                try { con.Dispose(); } catch { }
+            }
+        }
+
 
     }
+
+    public class PosInvoiceWipePreview
+    {
+        public int Count { get; set; }
+        public int SalesCount { get; set; }
+        public int ReturnCount { get; set; }
+        public decimal TotalAmount { get; set; }
+        public string SampleInvoiceNos { get; set; } = "";
+    }
+
+    public class PosInvoiceWipeResult
+    {
+        public int DeletedCount { get; set; }
+    }
+
+    public class PosInvoiceWipeGuidList
+    {
+        public List<string> Guids { get; set; } = new List<string>();
+    }
+
     public class DBInvoiceHeader
     {
 

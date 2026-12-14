@@ -72,6 +72,16 @@ and (active =@Active or @Active=-1)
         {
             try
             {
+                // EmpCode must be unique when provided; empty is allowed
+                if (Simulate.String(EmpCode) != "")
+                {
+                    DataTable dtEmp = SelectBusinessPartner(0, 0, "", "", Simulate.String(EmpCode), "", -1, CompanyID, trn);
+                    if (dtEmp != null && dtEmp.Rows.Count > 0)
+                    {
+                        return -1; // Emp Code already exists
+                    }
+                }
+
                 SqlParameter[] prm =
                  { new SqlParameter("@AName", SqlDbType.NVarChar,-1) { Value = AName },
                   new SqlParameter("@EName", SqlDbType.NVarChar,-1) { Value = EName },
@@ -130,6 +140,22 @@ and (active =@Active or @Active=-1)
         {
             try
             {
+                // EmpCode must be unique when provided; empty is allowed (exclude current record)
+                if (Simulate.String(EmpCode) != "")
+                {
+                    DataTable dtEmp = SelectBusinessPartner(0, 0, "", "", Simulate.String(EmpCode), "", -1, CompanyID, trn);
+                    if (dtEmp != null && dtEmp.Rows.Count > 0)
+                    {
+                        for (int i = 0; i < dtEmp.Rows.Count; i++)
+                        {
+                            if (Simulate.Integer32(dtEmp.Rows[i]["ID"]) != ID)
+                            {
+                                return -1; // Emp Code already exists on another partner
+                            }
+                        }
+                    }
+                }
+
                 clsSQL clsSQL = new clsSQL();
 
                 SqlParameter[] prm =

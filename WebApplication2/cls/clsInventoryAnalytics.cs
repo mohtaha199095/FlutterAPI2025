@@ -667,5 +667,473 @@ namespace WebApplication2.cls
                   ORDER BY (q.ReorderPointQty - q.OnHandQty) DESC",
                 clsSQL.CreateDataBaseConnectionString(CompanyID), prm);
         }
+
+        /// <summary>
+        /// Same day/time window semantics as cash/invoice sales reports:
+        /// calendar date on InvoiceDate, optional clock filter on CreationDate.
+        /// </summary>
+        private static TimeSpan? TryParseTimeOfDay(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            if (TimeSpan.TryParse(value.Trim(), out TimeSpan ts))
+                return new TimeSpan(ts.Hours, ts.Minutes, 0);
+
+            string[] parts = value.Trim().Split(':');
+            if (parts.Length >= 2
+                && int.TryParse(parts[0], out int hour)
+                && int.TryParse(parts[1], out int minute)
+                && hour >= 0 && hour <= 23
+                && minute >= 0 && minute <= 59)
+            {
+                return new TimeSpan(hour, minute, 0);
+            }
+
+            return null;
+        }
+
+        private static void ResolveTimeFilter(string Time1, string Time2,
+            out bool hasTimeFilter, out TimeSpan? timeFrom, out TimeSpan? timeTo)
+        {
+            timeFrom = TryParseTimeOfDay(Time1);
+            timeTo = TryParseTimeOfDay(Time2);
+            bool isFullDay = timeFrom.HasValue && timeTo.HasValue
+                && timeFrom.Value.Hours == 0 && timeFrom.Value.Minutes == 0
+                && timeTo.Value.Hours == 23 && timeTo.Value.Minutes == 59;
+            hasTimeFilter = timeFrom.HasValue && timeTo.HasValue && !isFullDay;
+            if (timeTo.HasValue)
+                timeTo = new TimeSpan(timeTo.Value.Hours, timeTo.Value.Minutes, 59);
+        }
+
+        private static SqlParameter[] DateTimeFilterParams(DateTime date1, DateTime date2, string Time1, string Time2)
+        {
+            ResolveTimeFilter(Time1, Time2, out bool hasTimeFilter, out TimeSpan? timeFrom, out TimeSpan? timeTo);
+            return new[]
+            {
+                new SqlParameter("@date1", SqlDbType.DateTime) { Value = date1 },
+                new SqlParameter("@date2", SqlDbType.DateTime) { Value = date2 },
+                new SqlParameter("@HasTimeFilter", SqlDbType.Bit) { Value = hasTimeFilter },
+                new SqlParameter("@Time1", SqlDbType.Time) { Value = (object?)timeFrom ?? DBNull.Value },
+                new SqlParameter("@Time2", SqlDbType.Time) { Value = (object?)timeTo ?? DBNull.Value },
+            };
+        }
+
+        /// <summary>
+        /// Date = cast(InvoiceDate as date). Optional time = CreationDate (POS clock).
+        /// </summary>
+        private static string DateRangeAndTimeFilterSql(string headerAlias)
+        {
+            return $@"
+                    AND CAST({headerAlias}.InvoiceDate AS DATE) BETWEEN CAST(@date1 AS DATE) AND CAST(@date2 AS DATE)
+                    AND (
+                          @HasTimeFilter = 0
+                          OR (
+                                @Time1 <= @Time2
+                                AND CAST(ISNULL({headerAlias}.CreationDate, {headerAlias}.InvoiceDate) AS TIME)
+                                    BETWEEN @Time1 AND @Time2
+                              )
+                          OR (
+                                @Time1 > @Time2
+                                AND ISNULL({headerAlias}.CreationDate, {headerAlias}.InvoiceDate) >=
+                                    DATEADD(SECOND, DATEDIFF(SECOND, 0, CAST(@Time1 AS DATETIME)),
+                                            CAST(CAST(@date1 AS DATE) AS DATETIME))
+                                AND ISNULL({headerAlias}.CreationDate, {headerAlias}.InvoiceDate) <=
+                                    DATEADD(SECOND, DATEDIFF(SECOND, 0, CAST(@Time2 AS DATETIME)),
+                                            CAST(CASE WHEN CAST(@date1 AS DATE) = CAST(@date2 AS DATE)
+                                                      THEN DATEADD(DAY, 1, CAST(@date1 AS DATE))
+                                                      ELSE CAST(@date2 AS DATE) END AS DATETIME))
+                              )
+                        )";
+        }
+
+        /// <summary>
+        /// Warehouse sales by item or item category.
+        /// GroupByMode: 0 = Item, 1 = Category.
+        /// LayoutMode: 0 = Period total, 1 = Daily rows (SaleDate) for client pivot.
+        /// InvoiceType 0 = sales/refund set (3, 10, 11, 19).
+        /// </summary>
+        public DataTable SelectSalesByItemOrGroup(
+            int GroupByMode, int LayoutMode,
+            int BranchID, int StoreID, int CategoryID, Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID, string Time1 = "", string Time2 = "")
+        {
+            var prmList = new System.Collections.Generic.List<SqlParameter>
+            {
+                new SqlParameter("@BranchID", SqlDbType.Int) { Value = BranchID },
+                new SqlParameter("@StoreID", SqlDbType.Int) { Value = StoreID },
+                new SqlParameter("@CategoryID", SqlDbType.Int) { Value = CategoryID },
+                new SqlParameter("@ItemGuid", SqlDbType.UniqueIdentifier) { Value = ItemGuid },
+                new SqlParameter("@InvoiceType", SqlDbType.Int) { Value = InvoiceType },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = CompanyID },
+            };
+            prmList.AddRange(DateTimeFilterParams(date1, date2, Time1, Time2));
+            SqlParameter[] prm = prmList.ToArray();
+
+            string salesTypeFilter = @"
+                    AND (
+                          (@InvoiceType <> 0 AND h.InvoiceTypeID = @InvoiceType)
+                       OR (@InvoiceType = 0 AND h.InvoiceTypeID IN (3, 10, 11, 19))
+                        )";
+
+            string commonWhere = $@"
+                  WHERE (h.CompanyID = @CompanyID OR @CompanyID = 0)
+                    AND h.IsCounted = 1
+                    {DateRangeAndTimeFilterSql("h")}
+                    AND (h.BranchID = @BranchID OR @BranchID = 0)
+                    AND (d.StoreID = @StoreID OR @StoreID = 0)
+                    AND (ISNULL(i.CategoryID, 0) = @CategoryID OR @CategoryID = 0)
+                    AND (@ItemGuid = '00000000-0000-0000-0000-000000000000' OR d.ItemGuid = @ItemGuid)
+                    {salesTypeFilter}";
+
+            string qtyExpr = "SUM(d.Qty * -1 * j.QTYFactor)";
+            string salesExpr = "SUM(d.TotalLine * -1 * j.QTYFactor)";
+            string avgExpr = $@"CASE WHEN {qtyExpr} = 0 THEN 0
+                        ELSE CAST({salesExpr} / NULLIF({qtyExpr}, 0) AS DECIMAL(18,4)) END";
+
+            string sql;
+            if (GroupByMode == 1)
+            {
+                // By category
+                if (LayoutMode == 1)
+                {
+                    sql = $@"
+SELECT
+  ISNULL(c.ID, 0) AS CategoryID,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  CAST(h.InvoiceDate AS DATE) AS SaleDate,
+  {qtyExpr} AS Qty,
+  {avgExpr} AS AvgPrice,
+  {salesExpr} AS Sales
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY c.ID, c.AName, c.EName, CAST(h.InvoiceDate AS DATE)
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY CategoryName, SaleDate";
+                }
+                else
+                {
+                    sql = $@"
+SELECT
+  ISNULL(c.ID, 0) AS CategoryID,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  {qtyExpr} AS Qty,
+  {avgExpr} AS AvgPrice,
+  {salesExpr} AS Sales
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY c.ID, c.AName, c.EName
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY Sales DESC";
+                }
+            }
+            else
+            {
+                // By item
+                if (LayoutMode == 1)
+                {
+                    sql = $@"
+SELECT
+  CAST(d.ItemGuid AS NVARCHAR(50)) AS ItemGuid,
+  ISNULL(i.Barcode, N'') AS Barcode,
+  ISNULL(NULLIF(LTRIM(RTRIM(i.AName)), ''), ISNULL(i.EName, N'')) AS ItemName,
+  ISNULL(c.ID, 0) AS CategoryID,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  CAST(h.InvoiceDate AS DATE) AS SaleDate,
+  {qtyExpr} AS Qty,
+  {avgExpr} AS AvgPrice,
+  {salesExpr} AS Sales
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY d.ItemGuid, i.Barcode, i.AName, i.EName, c.ID, c.AName, c.EName, CAST(h.InvoiceDate AS DATE)
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY ItemName, SaleDate";
+                }
+                else
+                {
+                    sql = $@"
+SELECT
+  CAST(d.ItemGuid AS NVARCHAR(50)) AS ItemGuid,
+  ISNULL(i.Barcode, N'') AS Barcode,
+  ISNULL(NULLIF(LTRIM(RTRIM(i.AName)), ''), ISNULL(i.EName, N'')) AS ItemName,
+  ISNULL(c.ID, 0) AS CategoryID,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  {qtyExpr} AS Qty,
+  {avgExpr} AS AvgPrice,
+  {salesExpr} AS Sales
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY d.ItemGuid, i.Barcode, i.AName, i.EName, c.ID, c.AName, c.EName
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY Sales DESC";
+                }
+            }
+
+            clsSQL clsSQL = new clsSQL();
+            return clsSQL.ExecuteQueryStatement(sql, clsSQL.CreateDataBaseConnectionString(CompanyID), prm);
+        }
+
+        /// <summary>
+        /// Warehouse transfers as paired Good Issue (9) + Good Receipt (8) with RefNo = WHTRANSFER.
+        /// </summary>
+        public DataTable SelectWarehouseTransferSummary(
+            int BranchID, int FromStoreID, int ToStoreID,
+            DateTime date1, DateTime date2, int CompanyID, string Time1 = "", string Time2 = "")
+        {
+            var prmList = new System.Collections.Generic.List<SqlParameter>
+            {
+                new SqlParameter("@BranchID", SqlDbType.Int) { Value = BranchID },
+                new SqlParameter("@FromStoreID", SqlDbType.Int) { Value = FromStoreID },
+                new SqlParameter("@ToStoreID", SqlDbType.Int) { Value = ToStoreID },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = CompanyID },
+            };
+            prmList.AddRange(DateTimeFilterParams(date1, date2, Time1, Time2));
+            SqlParameter[] prm = prmList.ToArray();
+
+            string sql = $@"
+SELECT
+  CAST(gi.InvoiceDate AS DATE) AS TransferDate,
+  ISNULL(gi.InvoiceNo, N'') AS IssueNo,
+  ISNULL(gr.InvoiceNo, N'') AS ReceiptNo,
+  ISNULL(NULLIF(LTRIM(RTRIM(fs.AName)), ''), ISNULL(fs.EName, N'')) AS FromStore,
+  ISNULL(NULLIF(LTRIM(RTRIM(ts.AName)), ''), ISNULL(ts.EName, N'')) AS ToStore,
+  ISNULL(gi.Note, N'') AS Note,
+  ISNULL((SELECT SUM(d.Qty) FROM tbl_InvoiceDetails d WHERE d.HeaderGuid = gi.Guid), 0) AS Qty,
+  CAST(ISNULL(gi.TotalInvoice, 0) AS DECIMAL(18,2)) AS TransferValue,
+  ISNULL(NULLIF(LTRIM(RTRIM(e.AName)), ''), ISNULL(e.EName, N'')) AS CreatedBy
+FROM tbl_InvoiceHeader gi
+INNER JOIN tbl_InvoiceHeader gr
+  ON gr.RelatedInvoiceGuid = gi.Guid
+ AND gr.RefNo = N'WHTRANSFER'
+ AND gr.InvoiceTypeID = 8
+LEFT JOIN tbl_Store fs ON fs.ID = gi.StoreID
+LEFT JOIN tbl_Store ts ON ts.ID = gr.StoreID
+LEFT JOIN tbl_employee e ON e.ID = gi.CreationUserID
+WHERE gi.RefNo = N'WHTRANSFER'
+  AND gi.InvoiceTypeID = 9
+  AND gi.IsCounted = 1
+  AND (gi.CompanyID = @CompanyID OR @CompanyID = 0)
+  {DateRangeAndTimeFilterSql("gi")}
+  AND (gi.BranchID = @BranchID OR @BranchID = 0)
+  AND (gi.StoreID = @FromStoreID OR @FromStoreID = 0)
+  AND (gr.StoreID = @ToStoreID OR @ToStoreID = 0)
+ORDER BY gi.InvoiceDate DESC, gi.InvoiceNo DESC";
+
+            clsSQL clsSQL = new clsSQL();
+            return clsSQL.ExecuteQueryStatement(sql, clsSQL.CreateDataBaseConnectionString(CompanyID), prm);
+        }
+
+        /// <summary>
+        /// Refunds / returns (Sales Refund=4, POS return=11).
+        /// GroupByMode: 0 = Item, 1 = Cashier, 2 = Store.
+        /// InvoiceType 0 = both refund types.
+        /// </summary>
+        public DataTable SelectRefundsReturnsReport(
+            int GroupByMode, int BranchID, int StoreID, int CashierID,
+            Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID, string Time1 = "", string Time2 = "")
+        {
+            var prmList = new System.Collections.Generic.List<SqlParameter>
+            {
+                new SqlParameter("@BranchID", SqlDbType.Int) { Value = BranchID },
+                new SqlParameter("@StoreID", SqlDbType.Int) { Value = StoreID },
+                new SqlParameter("@CashierID", SqlDbType.Int) { Value = CashierID },
+                new SqlParameter("@ItemGuid", SqlDbType.UniqueIdentifier) { Value = ItemGuid },
+                new SqlParameter("@InvoiceType", SqlDbType.Int) { Value = InvoiceType },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = CompanyID },
+            };
+            prmList.AddRange(DateTimeFilterParams(date1, date2, Time1, Time2));
+            SqlParameter[] prm = prmList.ToArray();
+
+            string typeFilter = @"
+                    AND (
+                          (@InvoiceType <> 0 AND h.InvoiceTypeID = @InvoiceType)
+                       OR (@InvoiceType = 0 AND h.InvoiceTypeID IN (4, 11))
+                        )";
+
+            string commonWhere = $@"
+                  WHERE (h.CompanyID = @CompanyID OR @CompanyID = 0)
+                    AND h.IsCounted = 1
+                    {DateRangeAndTimeFilterSql("h")}
+                    AND (h.BranchID = @BranchID OR @BranchID = 0)
+                    AND (d.StoreID = @StoreID OR @StoreID = 0)
+                    AND (h.CreationUserID = @CashierID OR @CashierID = 0)
+                    AND (@ItemGuid = '00000000-0000-0000-0000-000000000000' OR d.ItemGuid = @ItemGuid)
+                    {typeFilter}";
+
+            string qtyExpr = "SUM(ABS(d.Qty))";
+            string amountExpr = "SUM(ABS(d.TotalLine))";
+            string countExpr = "COUNT(DISTINCT h.Guid)";
+
+            string sql;
+            if (GroupByMode == 1)
+            {
+                sql = $@"
+SELECT
+  ISNULL(h.CreationUserID, 0) AS CashierID,
+  ISNULL(NULLIF(LTRIM(RTRIM(e.AName)), ''), ISNULL(e.EName, N'User ' + CAST(ISNULL(h.CreationUserID,0) AS NVARCHAR(20)))) AS CashierName,
+  {qtyExpr} AS RefundQty,
+  CAST({amountExpr} AS DECIMAL(18,2)) AS RefundAmount,
+  {countExpr} AS InvoiceCount
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_employee e ON e.ID = h.CreationUserID
+{commonWhere}
+GROUP BY h.CreationUserID, e.AName, e.EName
+HAVING {qtyExpr} <> 0 OR {amountExpr} <> 0
+ORDER BY RefundAmount DESC";
+            }
+            else if (GroupByMode == 2)
+            {
+                sql = $@"
+SELECT
+  ISNULL(d.StoreID, 0) AS StoreID,
+  ISNULL(NULLIF(LTRIM(RTRIM(st.AName)), ''), ISNULL(st.EName, N'')) AS StoreName,
+  {qtyExpr} AS RefundQty,
+  CAST({amountExpr} AS DECIMAL(18,2)) AS RefundAmount,
+  {countExpr} AS InvoiceCount
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Store st ON st.ID = d.StoreID
+{commonWhere}
+GROUP BY d.StoreID, st.AName, st.EName
+HAVING {qtyExpr} <> 0 OR {amountExpr} <> 0
+ORDER BY RefundAmount DESC";
+            }
+            else
+            {
+                sql = $@"
+SELECT
+  CAST(d.ItemGuid AS NVARCHAR(50)) AS ItemGuid,
+  ISNULL(i.Barcode, N'') AS Barcode,
+  ISNULL(NULLIF(LTRIM(RTRIM(i.AName)), ''), ISNULL(i.EName, N'')) AS ItemName,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  {qtyExpr} AS RefundQty,
+  CAST({amountExpr} AS DECIMAL(18,2)) AS RefundAmount,
+  {countExpr} AS InvoiceCount
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+{commonWhere}
+GROUP BY d.ItemGuid, i.Barcode, i.AName, i.EName, c.AName, c.EName
+HAVING {qtyExpr} <> 0 OR {amountExpr} <> 0
+ORDER BY RefundAmount DESC";
+            }
+
+            clsSQL clsSQL = new clsSQL();
+            return clsSQL.ExecuteQueryStatement(sql, clsSQL.CreateDataBaseConnectionString(CompanyID), prm);
+        }
+
+        /// <summary>
+        /// Gross margin = Sales - COGS (line AVGCostPerUnit, fallback item avg cost).
+        /// GroupByMode: 0 = Item, 1 = Category.
+        /// InvoiceType 0 = sales/refund set (3, 10, 11, 19).
+        /// </summary>
+        public DataTable SelectGrossMarginByItem(
+            int GroupByMode, int BranchID, int StoreID, int CategoryID,
+            Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID, string Time1 = "", string Time2 = "")
+        {
+            var prmList = new System.Collections.Generic.List<SqlParameter>
+            {
+                new SqlParameter("@BranchID", SqlDbType.Int) { Value = BranchID },
+                new SqlParameter("@StoreID", SqlDbType.Int) { Value = StoreID },
+                new SqlParameter("@CategoryID", SqlDbType.Int) { Value = CategoryID },
+                new SqlParameter("@ItemGuid", SqlDbType.UniqueIdentifier) { Value = ItemGuid },
+                new SqlParameter("@InvoiceType", SqlDbType.Int) { Value = InvoiceType },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = CompanyID },
+            };
+            prmList.AddRange(DateTimeFilterParams(date1, date2, Time1, Time2));
+            SqlParameter[] prm = prmList.ToArray();
+
+            string salesTypeFilter = @"
+                    AND (
+                          (@InvoiceType <> 0 AND h.InvoiceTypeID = @InvoiceType)
+                       OR (@InvoiceType = 0 AND h.InvoiceTypeID IN (3, 10, 11, 19))
+                        )";
+
+            string commonWhere = $@"
+                  WHERE (h.CompanyID = @CompanyID OR @CompanyID = 0)
+                    AND h.IsCounted = 1
+                    {DateRangeAndTimeFilterSql("h")}
+                    AND (h.BranchID = @BranchID OR @BranchID = 0)
+                    AND (d.StoreID = @StoreID OR @StoreID = 0)
+                    AND (ISNULL(i.CategoryID, 0) = @CategoryID OR @CategoryID = 0)
+                    AND (@ItemGuid = '00000000-0000-0000-0000-000000000000' OR d.ItemGuid = @ItemGuid)
+                    {salesTypeFilter}";
+
+            string qtyExpr = "SUM(d.Qty * -1 * j.QTYFactor)";
+            string salesExpr = "SUM(d.TotalLine * -1 * j.QTYFactor)";
+            string cogsExpr = @"SUM(d.Qty * -1 * j.QTYFactor * ISNULL(NULLIF(d.AVGCostPerUnit, 0), ISNULL(i.AVGCostPerUnit, 0)))";
+            string marginExpr = $"({salesExpr}) - ({cogsExpr})";
+            string marginPctExpr = $@"CASE WHEN {salesExpr} = 0 THEN 0
+                        ELSE CAST((({salesExpr}) - ({cogsExpr})) * 100.0 / NULLIF({salesExpr}, 0) AS DECIMAL(18,2)) END";
+
+            string sql;
+            if (GroupByMode == 1)
+            {
+                sql = $@"
+SELECT
+  ISNULL(c.ID, 0) AS CategoryID,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  {qtyExpr} AS Qty,
+  CAST({salesExpr} AS DECIMAL(18,2)) AS Sales,
+  CAST({cogsExpr} AS DECIMAL(18,2)) AS COGS,
+  CAST({marginExpr} AS DECIMAL(18,2)) AS GrossMargin,
+  {marginPctExpr} AS MarginPct
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY c.ID, c.AName, c.EName
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY GrossMargin DESC";
+            }
+            else
+            {
+                sql = $@"
+SELECT
+  CAST(d.ItemGuid AS NVARCHAR(50)) AS ItemGuid,
+  ISNULL(i.Barcode, N'') AS Barcode,
+  ISNULL(NULLIF(LTRIM(RTRIM(i.AName)), ''), ISNULL(i.EName, N'')) AS ItemName,
+  ISNULL(NULLIF(LTRIM(RTRIM(c.AName)), ''), ISNULL(c.EName, N'Uncategorized')) AS CategoryName,
+  {qtyExpr} AS Qty,
+  CAST({salesExpr} AS DECIMAL(18,2)) AS Sales,
+  CAST({cogsExpr} AS DECIMAL(18,2)) AS COGS,
+  CAST({marginExpr} AS DECIMAL(18,2)) AS GrossMargin,
+  {marginPctExpr} AS MarginPct
+FROM tbl_InvoiceHeader h
+INNER JOIN tbl_InvoiceDetails d ON d.HeaderGuid = h.Guid
+LEFT JOIN tbl_Items i ON i.Guid = d.ItemGuid
+LEFT JOIN tbl_ItemsCategory c ON c.ID = i.CategoryID
+LEFT JOIN tbl_JournalVoucherTypes j ON j.ID = h.InvoiceTypeID
+{commonWhere}
+GROUP BY d.ItemGuid, i.Barcode, i.AName, i.EName, c.AName, c.EName
+HAVING {qtyExpr} <> 0 OR {salesExpr} <> 0
+ORDER BY GrossMargin DESC";
+            }
+
+            clsSQL clsSQL = new clsSQL();
+            return clsSQL.ExecuteQueryStatement(sql, clsSQL.CreateDataBaseConnectionString(CompanyID), prm);
+        }
     }
 }

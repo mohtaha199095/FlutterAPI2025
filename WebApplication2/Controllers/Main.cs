@@ -372,7 +372,7 @@ namespace WebApplication2.Controllers
                     catch
                     {
                     }
-
+                } else {
                     Random random = new Random();
                     int randomValue = random.Next(1000, 9999);
                     bool a =cls.CreateDataBase("a"+ Simulate.String( randomValue), CompanyId);
@@ -2523,9 +2523,15 @@ ModelID in (select ModelID from tbl_UserAuthorizationModels where CompanyID = @C
                 if (Simulate.String(EmpCode) != "")
                 {
                     DataTable dtEmp11 = clsBusinessPartner.SelectBusinessPartner(0, 0, "", "", Simulate.String(EmpCode), "", -1, CompanyID);
-                    if (dtEmp11 != null && dtEmp11.Rows.Count > 1)
+                    if (dtEmp11 != null && dtEmp11.Rows.Count > 0)
                     {
-                        return -1;// Emp Code found 
+                        for (int i = 0; i < dtEmp11.Rows.Count; i++)
+                        {
+                            if (Simulate.Integer32(dtEmp11.Rows[i]["ID"]) != ID)
+                            {
+                                return -1;// Emp Code found on another partner
+                            }
+                        }
                     }
                 }
                 if (Simulate.String(NationalNumber) != "")
@@ -3684,126 +3690,14 @@ ModelID in (select ModelID from tbl_UserAuthorizationModels where CompanyID = @C
                 clsReports clsReports = new clsReports();
                 DataTable dt = clsReports.SelectInvoicesByFilter(date1, date2, withDateFilter, paymentMethodID, branchID, businessPartnerID, storeid, invoiceTypeid, cashDrawerID, isCounted, companyID, Time1, Time2, FilterUserID);
 
-                dsAccountStatment ds = new dsAccountStatment();
-
-                if (dt != null && dt.Rows.Count > 0)
+                DataTable reportTable = BuildInvoiceFilterExportTable(dt);
+                var stringPairs = new List<List<string>>
                 {
-                    for (int i = 0; i < dt.Rows.Count; i++)
-                    {
-                        ds.AccountStatment.Rows.Add();
+                    new List<string> { "From Date", date1.ToString("yyyy-MM-dd") },
+                    new List<string> { "To Date", date2.ToString("yyyy-MM-dd") }
+                };
 
-                        // ds.AccountStatment.Rows[i]["id"] = dt.Rows[i]["id"];
-                        //ds.AccountStatment.Rows[i]["parentID"] = dt.Rows[i]["parentID"];
-                        ds.AccountStatment.Rows[i]["accountID"] = dt.Rows[i]["accountID"];
-                        ds.AccountStatment.Rows[i]["subaccountID"] = dt.Rows[i]["subaccountID"];
-
-                        ds.AccountStatment.Rows[i]["Debit"] = Simulate.decimal_(dt.Rows[i]["Debit"]);
-                        ds.AccountStatment.Rows[i]["Credit"] = Simulate.decimal_(dt.Rows[i]["Credit"]);
-                        ds.AccountStatment.Rows[i]["total"] = Simulate.decimal_(dt.Rows[i]["total"]);
-                        ds.AccountStatment.Rows[i]["nettotal"] = Simulate.decimal_(dt.Rows[i]["nettotal"]);
-                        ds.AccountStatment.Rows[i]["branchID"] = Simulate.String(dt.Rows[i]["branchID"]);
-                        ds.AccountStatment.Rows[i]["CostCenterID"] = Simulate.String(dt.Rows[i]["CostCenterID"]);
-                        ds.AccountStatment.Rows[i]["DueDate"] = dt.Rows[i]["DueDate"];
-                        ds.AccountStatment.Rows[i]["Note"] = dt.Rows[i]["Note"];
-                        ds.AccountStatment.Rows[i]["CompanyID"] = dt.Rows[i]["CompanyID"];
-                        ds.AccountStatment.Rows[i]["CreationUserID"] = dt.Rows[i]["CreationUserID"];
-                        ds.AccountStatment.Rows[i]["CreationDate"] = dt.Rows[i]["CreationDate"];
-                        ds.AccountStatment.Rows[i]["ModificationUserID"] = dt.Rows[i]["ModificationUserID"];
-                        ds.AccountStatment.Rows[i]["ModificationDate"] = dt.Rows[i]["ModificationDate"];
-                        ds.AccountStatment.Rows[i]["BranchName"] = dt.Rows[i]["BranchName"];
-
-                        ds.AccountStatment.Rows[i]["CostCenterName"] = dt.Rows[i]["CostCenterName"];
-                        ds.AccountStatment.Rows[i]["VoucherDate"] = Simulate.StringToDate(dt.Rows[i]["VoucherDate"]).ToString("yyyy-MM-dd");
-                        ds.AccountStatment.Rows[i]["VoucherType"] = dt.Rows[i]["VoucherType"];
-                        ds.AccountStatment.Rows[i]["JVNumber"] = dt.Rows[i]["JVNumber"];
-                        ds.AccountStatment.Rows[i]["AccountEname"] = dt.Rows[i]["AccountEname"];
-                        ds.AccountStatment.Rows[i]["AccountNumber"] = dt.Rows[i]["AccountNumber"];
-                    }
-                }
-
-
-
-
-
-                FastReport.Report report = new FastReport.Report();
-                report.RegisterData(ds);
-
-
-
-                
-
-                clsReports.LoadCompanyFastReport(
-                    report,
-                    clsTransactionReportDefaults.PageInvoicesByFilter,
-                    "rptAccountStatement",
-                    companyID,
-                    userID); if (branchID == 0)
-                {
-                    report.SetParameterValue("report.Branch", "All Branches");
-
-                }
-                else
-                {
-                    clsBranch clsBranch = new clsBranch();
-                    DataTable dtBranch = clsBranch.SelectBranch(branchID, "", "", companyID);
-                    if (dtBranch != null && dtBranch.Rows.Count > 0)
-                    {
-                        report.SetParameterValue("report.Branch", Simulate.String(dtBranch.Rows[0]["AName"]));
-
-                    }
-                }
-                //if (CostCenterID == 0)
-                //{
-                //    report.SetParameterValue("report.CostCenter", "All Cost Center");
-
-                //}
-                //else
-                //{
-                //    clsCostCenter clsCostCenter = new clsCostCenter();
-                //    DataTable dtCostCenter = clsCostCenter.SelectCostCentersByID(CostCenterID, "", "", 0);
-                //    if (dtCostCenter != null && dtCostCenter.Rows.Count > 0)
-                //    {
-                //        report.SetParameterValue("report.CostCenter", Simulate.String(dtCostCenter.Rows[0]["AName"]));
-
-                //    }
-                //}
-                report.SetParameterValue("report.FromDate", date1.ToString("yyyy-MM-dd"));
-                report.SetParameterValue("report.ToDate", date2.ToString("yyyy-MM-dd"));
-
-                //clsAccounts clsAccount = new clsAccounts();
-                //  DataTable dtAccount = clsAccount.SelectAccountsByID(Accountid, 0, "", "", "", CompanyID);
-                //if (dtAccount != null && dtAccount.Rows.Count > 0)
-                //{
-                //    string SubAccountName = "";
-                //    if (subAccountid > 0)
-                //    {
-                //        clsBusinessPartner clsBusinessPartner = new clsBusinessPartner();
-                //        DataTable dtSubAccount = clsBusinessPartner.SelectBusinessPartner(subAccountid, 0, "", "", CompanyID);
-                //        if (dtSubAccount != null && dtSubAccount.Rows.Count > 0)
-                //        {
-                //            SubAccountName = " / " + Simulate.String(dtSubAccount.Rows[0]["EName"]);
-                //        }
-
-                //    }
-                //    string subAccountIdString = "";
-                //    if (subAccountid > 0)
-                //    {
-                //        subAccountIdString = " / " + subAccountid;
-                //    }
-                //    report.SetParameterValue("report.AccountName", Simulate.String(dtAccount.Rows[0]["EName"]) + SubAccountName);
-                //    report.SetParameterValue("report.AccountNumber", Simulate.String(dtAccount.Rows[0]["AccountNumber"]) + subAccountIdString);
-
-                //}
-
-                FastreportStanderdParameters(report, userID, companyID);
-                //    report.Prepare();
-
-                report.Prepare();
-
-                return FastreporttoPDF(report);
-                //return Json(PrepareFrxReport(report), JsonRequestBehavior.AllowGet);
-
-
+                return FastreporttoPDF(CreateDynamicFastReport(true, "Ar", reportTable, stringPairs, userID, companyID));
             }
             catch (Exception ex)
             {
@@ -3811,6 +3705,67 @@ ModelID in (select ModelID from tbl_UserAuthorizationModels where CompanyID = @C
                 return RedirectToAction("Index", "Home");
             }
 
+        }
+
+        private static string InvoiceExportCell(DataRow row, DataTable table, string column, string dateFormat = null)
+        {
+            if (table == null || row == null || string.IsNullOrEmpty(column) || !table.Columns.Contains(column))
+                return "";
+            var value = row[column];
+            if (value == null || value == DBNull.Value)
+                return "";
+            if (!string.IsNullOrEmpty(dateFormat))
+            {
+                if (value is DateTime dtValue)
+                    return dtValue.ToString(dateFormat);
+                try
+                {
+                    return Simulate.StringToDate(value).ToString(dateFormat);
+                }
+                catch
+                {
+                    return Simulate.String(value);
+                }
+            }
+            return Simulate.String(value);
+        }
+
+        private static DataTable BuildInvoiceFilterExportTable(DataTable source)
+        {
+            var exportTable = new DataTable();
+            string[] headers =
+            {
+                "Invoice No", "Invoice Date", "Invoice Time", "Branch Name", "Store",
+                "Business Partner Name", "Invoice Type", "Header Discount", "Total Discount",
+                "Total Tax", "Total Invoice", "Note", "Reference", "Payment Method"
+            };
+            foreach (var header in headers)
+                exportTable.Columns.Add(header);
+
+            if (source == null)
+                return exportTable;
+
+            for (int i = 0; i < source.Rows.Count; i++)
+            {
+                var row = source.Rows[i];
+                exportTable.Rows.Add(
+                    InvoiceExportCell(row, source, "InvoiceNo"),
+                    InvoiceExportCell(row, source, "InvoiceDate", "yyyy-MM-dd"),
+                    InvoiceExportCell(row, source, "CreationDate", "HH:mm"),
+                    InvoiceExportCell(row, source, "BranchName"),
+                    InvoiceExportCell(row, source, "StoreName"),
+                    InvoiceExportCell(row, source, "BusinesspartnerName"),
+                    InvoiceExportCell(row, source, "JournalVoucherTypesName"),
+                    InvoiceExportCell(row, source, "HeaderDiscount"),
+                    InvoiceExportCell(row, source, "TotalDiscount"),
+                    InvoiceExportCell(row, source, "TotalTax"),
+                    InvoiceExportCell(row, source, "TotalInvoice"),
+                    InvoiceExportCell(row, source, "Note"),
+                    InvoiceExportCell(row, source, "RefNo"),
+                    InvoiceExportCell(row, source, "PaymentmethodName")
+                );
+            }
+            return exportTable;
         }
 
         #endregion
@@ -5672,6 +5627,121 @@ decimal BaseFactor,
             }
         }
         [HttpGet]
+        [Route("PreviewPosInvoiceWipe")]
+        public IActionResult PreviewPosInvoiceWipe(int CompanyID, int UserID, DateTime FromDate, DateTime ToDate)
+        {
+            try
+            {
+                var result = new clsInvoiceHeader().PreviewPosInvoiceWipe(CompanyID, UserID, FromDate, ToDate);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipePreview>.Fail(ex.Message));
+            }
+        }
+
+        [HttpPost]
+        [Route("ExecutePosInvoiceWipe")]
+        public IActionResult ExecutePosInvoiceWipe(
+            int CompanyID, int UserID, DateTime FromDate, DateTime ToDate, string ConfirmPhrase = "")
+        {
+            try
+            {
+                var result = new clsInvoiceHeader().ExecutePosInvoiceWipe(
+                    CompanyID, UserID, FromDate, ToDate, ConfirmPhrase);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipeResult>.Fail(ex.Message));
+            }
+        }
+
+        [HttpGet]
+        [Route("ListPosInvoiceWipeGuids")]
+        public IActionResult ListPosInvoiceWipeGuids(
+            int CompanyID, int UserID, DateTime FromDate, DateTime ToDate)
+        {
+            try
+            {
+                var result = new clsInvoiceHeader().ListPosInvoiceWipeGuids(
+                    CompanyID, UserID, FromDate, ToDate);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipeGuidList>.Fail(ex.Message));
+            }
+        }
+
+        [HttpPost]
+        [Route("WipeOnePosInvoice")]
+        public IActionResult WipeOnePosInvoice(
+            int CompanyID, int UserID, string InvoiceGuid, string ConfirmPhrase = "")
+        {
+            try
+            {
+                var result = new clsInvoiceHeader().WipeOnePosInvoice(
+                    CompanyID, UserID, InvoiceGuid, ConfirmPhrase);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipeResult>.Fail(ex.Message));
+            }
+        }
+
+        /// <summary>
+        /// Starts Close Test Period on the server (background). Only one active job per company.
+        /// Poll <see cref="GetPosInvoiceWipeJobStatus"/> for progress — do not call WipeOne from the client.
+        /// </summary>
+        [HttpPost]
+        [Route("StartPosInvoiceWipeJob")]
+        public IActionResult StartPosInvoiceWipeJob(
+            int CompanyID, int UserID, DateTime FromDate, DateTime ToDate, string ConfirmPhrase = "")
+        {
+            try
+            {
+                var jobs = HttpContext.RequestServices.GetRequiredService<clsPosInvoiceWipeJobService>();
+                var result = jobs.Start(CompanyID, UserID, FromDate, ToDate, ConfirmPhrase);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipeJobState>.Fail(ex.Message));
+            }
+        }
+
+        [HttpGet]
+        [Route("GetPosInvoiceWipeJobStatus")]
+        public IActionResult GetPosInvoiceWipeJobStatus(int CompanyID, int UserID)
+        {
+            try
+            {
+                var jobs = HttpContext.RequestServices.GetRequiredService<clsPosInvoiceWipeJobService>();
+                var result = jobs.GetStatus(CompanyID, UserID);
+                if (!result.Success)
+                    return BadRequest(result);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, ApiResponse<PosInvoiceWipeJobState>.Fail(ex.Message));
+            }
+        }
+
+        [HttpGet]
         [Route("DeleteInvoiceDetailsByHeaderGuid")]
         public bool DeleteInvoiceDetailsByHeaderGuid(string Guid,int CompanyID)
         {
@@ -5739,7 +5809,7 @@ decimal BaseFactor,
             DateTime invoiceDate, int creationUserId, int accountID, int tableID, int status,
               int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
             [FromBody] string DetailsList, string clientRequestId = null, string BudgetOverrideReason = "", int costCenterID = 0,
-            decimal packingAmount = 0, decimal roundingDiscount = 0)
+            decimal packingAmount = 0, decimal roundingDiscount = 0, string cardPaymentTransactionGuid = null)
 
         {
 
@@ -5761,7 +5831,7 @@ decimal BaseFactor,
            invoiceDate, creationUserId, accountID, tableID, status,
              CurrencyID, CurrencyBaseAmount, CurrencyRate,
            DetailsList, trn, false, clientRequestId, BudgetOverrideReason,
-           packingAmount, roundingDiscount);
+           packingAmount, roundingDiscount, cardPaymentTransactionGuid);
                     if (!result.Success)
                     {
                         trn.Rollback();
@@ -5832,7 +5902,8 @@ decimal BaseFactor,
             string pOSSessionGuid, decimal totalInvoice,
             DateTime invoiceDate, int modificationUserID, string guid, int accountID,int compnayid,int tableID,int status,
               int CurrencyID, decimal CurrencyBaseAmount, decimal CurrencyRate,
-            [FromBody] string DetailsList, decimal packingAmount = 0, decimal roundingDiscount = 0)
+            [FromBody] string DetailsList, decimal packingAmount = 0, decimal roundingDiscount = 0,
+            string cardPaymentTransactionGuid = null)
         {
 
 
@@ -5847,6 +5918,14 @@ decimal BaseFactor,
             {
                 if (string.IsNullOrWhiteSpace(guid))
                     return BadRequest(ApiResponse<string>.Fail("Invoice header guid is required."));
+
+                string cardError = new clsInvoiceHeader().CheckCardPayment(cardPaymentTransactionGuid, invoiceTypeID, cashID,
+                    paymentMethodID, totalInvoice, compnayid, trn, ref bankid, out Guid cardPaymentGuid, Simulate.Guid(guid));
+                if (cardError != null)
+                {
+                    trn.Rollback();
+                    return BadRequest(ApiResponse<string>.Fail(cardError));
+                }
 
 
                 DBInvoiceHeader dbInvoiceHeader = new DBInvoiceHeader
@@ -5937,6 +6016,12 @@ decimal BaseFactor,
                     {
                         trn.Rollback();
                         return BadRequest(ApiResponse<string>.Fail("Failed to update invoice header."));
+                    }
+                    if (cardPaymentGuid != Guid.Empty &&
+                        !new clsCardPaymentTransaction().LinkCardPaymentToInvoice(cardPaymentGuid, Simulate.Guid(guid), compnayid, trn))
+                    {
+                        trn.Rollback();
+                        return BadRequest(ApiResponse<string>.Fail("Card payment could not be linked to the invoice. Please try again."));
                     }
 
 
@@ -6315,14 +6400,14 @@ decimal BaseFactor,
         [HttpGet]
         [Route("InsertPaymentMethod")]
         public int InsertPaymentMethod(string AName, string EName, int BranchID, int GLAccountID, int GLSubAccountID,
-            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int CompanyID, int CreationUserId)
+            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int CompanyID, int CreationUserId, int? IntegrationType = null)
         {
             try
             {
                 clsPaymentMethod clsPaymentMethod = new clsPaymentMethod();
                 int A = clsPaymentMethod.InsertPaymentMethod(Simulate.String(AName), Simulate.String(EName), BranchID,
                      GLAccountID,  GLSubAccountID,
-             IsCash,  IsBank,  IsDebit, ShowOnPOS, CompanyID, CreationUserId);
+             IsCash,  IsBank,  IsDebit, ShowOnPOS, CompanyID, CreationUserId, IntegrationType);
                 return A;
             }
             catch (Exception ex)
@@ -6335,14 +6420,14 @@ decimal BaseFactor,
         [HttpGet]
         [Route("UpdatePaymentMethod")]
         public int UpdatePaymentMethod(int ID, string AName, string EName, int BranchID, int GLAccountID, int GLSubAccountID,
-            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int ModificationUserId, int CompanyID )
+            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int ModificationUserId, int CompanyID, int? IntegrationType = null)
         {
             try
             {
                 clsPaymentMethod clsPaymentMethod = new clsPaymentMethod();
                 int A = clsPaymentMethod.UpdatePaymentMethod(ID, Simulate.String(AName), Simulate.String(EName), BranchID, 
                     GLAccountID,  GLSubAccountID,
-             IsCash,  IsBank,  IsDebit, ShowOnPOS, ModificationUserId, CompanyID);
+             IsCash,  IsBank,  IsDebit, ShowOnPOS, ModificationUserId, CompanyID, IntegrationType);
                 return A;
             }
             catch (Exception)
@@ -12771,57 +12856,155 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
         [Route("ExportListToExcel")]
         public ActionResult ExportListToExcel( string CompanyID, [FromBody] JsonElement jsonData, [FromQuery] List<String> ColumnAName, [FromQuery] List<String> ColumnEName, [FromQuery] List<String> ColumnType)
         {
-            string jsonString = jsonData.GetRawText();
-            //List<Dictionary<string, object>> dataItems = System.Text.Json.JsonSerializer.Deserialize<List<Dictionary<string, object>>>(jsonString);
+            ParseGridExportBody(jsonData, ColumnAName, ColumnEName, ColumnType,
+                out var dataItems, out var colA, out var colE, out var colT, out _, out _, out _);
 
-            Dictionary<string, Dictionary<string, object>> dataItems = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, object>>>(jsonString);
-
-            DataTable dataTable = ConvertToDataTable(dataItems);
-
-            DataTable dt = new DataTable();
-            for (int i = 0; i < ColumnAName.Count; i++)
-            {
-
-                string columnName = ColumnAName[i];
-                int count = 0;
-              
-                for (int b = 0; b < dt.Columns.Count; b++)
-                {
-                    if (dt.Columns[b].ColumnName== columnName) {
-                        count++;
-                    }
-                }
-
-                if (count > 0)
-                {
-                    columnName = ColumnAName[i] + "_" + count;
-
-                    dt.Columns.Add(columnName);
-
-                }
-                else { 
-                dt.Columns.Add(ColumnAName[i]);
-                
-                }
-            }
-            for (int i = 0; i < dataTable.Rows.Count; i++)
-            {
-                dt.Rows.Add();
-                for (int ii = 0; ii < ColumnEName.Count; ii++)
-                {
-                    dt.Rows[i][ColumnAName[ii]] = dataTable.Rows[i][ColumnEName[ii]];
-                }
-            }
+            DataTable dt = BuildGridExportTable(dataItems, colA, colE);
 
             List<DataTable> dtlist =new List<DataTable>();
             dtlist.Add(dt);
             List<String> dtSheetName = new List<String>();
             dtSheetName.Add("Sheet1");
        
-            return Fastreporttoxlsx(dtlist, dtSheetName, ColumnType);
+            return Fastreporttoxlsx(dtlist, dtSheetName, colT);
         }
 
-        private DataTable ConvertToDataTable(Dictionary<string, Dictionary<string, object>> dataItems)
+        private static object JsonCellValue(object value)
+        {
+            if (value is JsonElement je)
+            {
+                switch (je.ValueKind)
+                {
+                    case JsonValueKind.String:
+                        return je.GetString() ?? "";
+                    case JsonValueKind.Number:
+                    case JsonValueKind.True:
+                    case JsonValueKind.False:
+                        return je.ToString();
+                    case JsonValueKind.Null:
+                    case JsonValueKind.Undefined:
+                        return "";
+                    default:
+                        return je.GetRawText();
+                }
+            }
+            return value ?? "";
+        }
+
+        private static List<string> ReadJsonStringList(JsonElement root, string name, List<string> fallback)
+        {
+            if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty(name, out var el) &&
+                el.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<string>();
+                foreach (var item in el.EnumerateArray())
+                {
+                    list.Add(item.ValueKind == JsonValueKind.String
+                        ? (item.GetString() ?? "")
+                        : item.ToString());
+                }
+                if (list.Count > 0)
+                    return list;
+            }
+            return fallback ?? new List<string>();
+        }
+
+        private static void ParseGridExportBody(
+            JsonElement jsonData,
+            List<string> queryColA,
+            List<string> queryColE,
+            List<string> queryColT,
+            out Dictionary<string, Dictionary<string, object>> dataItems,
+            out List<string> columnAName,
+            out List<string> columnEName,
+            out List<string> columnType,
+            out List<string> headerNames,
+            out List<string> headerValues,
+            out bool? bodyLandScape)
+        {
+            JsonElement rowsElement = jsonData;
+            columnAName = queryColA ?? new List<string>();
+            columnEName = queryColE ?? new List<string>();
+            columnType = queryColT ?? new List<string>();
+            headerNames = new List<string>();
+            headerValues = new List<string>();
+            bodyLandScape = null;
+
+            if (jsonData.ValueKind == JsonValueKind.Object &&
+                jsonData.TryGetProperty("rows", out var rowsProp))
+            {
+                rowsElement = rowsProp;
+                columnAName = ReadJsonStringList(jsonData, "columnAName", columnAName);
+                columnEName = ReadJsonStringList(jsonData, "columnEName", columnEName);
+                columnType = ReadJsonStringList(jsonData, "columnType", columnType);
+                headerNames = ReadJsonStringList(jsonData, "headerParametersName", headerNames);
+                headerValues = ReadJsonStringList(jsonData, "headerParametersValue", headerValues);
+                if (jsonData.TryGetProperty("isLandScape", out var ls))
+                {
+                    if (ls.ValueKind == JsonValueKind.True || ls.ValueKind == JsonValueKind.False)
+                        bodyLandScape = ls.GetBoolean();
+                    else if (ls.ValueKind == JsonValueKind.String &&
+                             bool.TryParse(ls.GetString(), out var parsedLs))
+                        bodyLandScape = parsedLs;
+                }
+            }
+
+            dataItems = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, object>>>(
+                           rowsElement.GetRawText())
+                       ?? new Dictionary<string, Dictionary<string, object>>();
+        }
+
+        private static DataTable BuildGridExportTable(
+            Dictionary<string, Dictionary<string, object>> dataItems,
+            List<string> columnAName,
+            List<string> columnEName)
+        {
+            DataTable source = ConvertToDataTable(dataItems);
+            if (columnAName == null || columnAName.Count == 0)
+                return source;
+
+            DataTable dt = new DataTable();
+            var destNames = new List<string>();
+            for (int i = 0; i < columnAName.Count; i++)
+            {
+                string columnName = string.IsNullOrWhiteSpace(columnAName[i]) ? ("c" + i) : columnAName[i];
+                int count = 0;
+                for (int b = 0; b < dt.Columns.Count; b++)
+                {
+                    if (dt.Columns[b].ColumnName == columnName)
+                        count++;
+                }
+                if (count > 0)
+                    columnName = columnAName[i] + "_" + count;
+                dt.Columns.Add(columnName);
+                destNames.Add(columnName);
+            }
+
+            for (int i = 0; i < source.Rows.Count; i++)
+            {
+                dt.Rows.Add();
+                for (int ii = 0; ii < destNames.Count; ii++)
+                {
+                    object val = "";
+                    if (columnEName != null &&
+                        ii < columnEName.Count &&
+                        !string.IsNullOrEmpty(columnEName[ii]) &&
+                        source.Columns.Contains(columnEName[ii]))
+                    {
+                        val = source.Rows[i][columnEName[ii]];
+                    }
+                    else if (ii < source.Columns.Count)
+                    {
+                        val = source.Rows[i][ii];
+                    }
+                    dt.Rows[i][destNames[ii]] = val;
+                }
+            }
+            return dt;
+        }
+
+        private static DataTable ConvertToDataTable(Dictionary<string, Dictionary<string, object>> dataItems)
         {
             try
             {
@@ -12829,12 +13012,16 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
   
             DataTable dataTable = new DataTable();
 
-            // Assuming first dictionary determines the columns structure
-            if (dataItems.Count > 0)
+            if (dataItems != null && dataItems.Count > 0)
             {
-                foreach (var column in dataItems["row_0"])
+                Dictionary<string, object> firstRow;
+                if (!dataItems.TryGetValue("row_0", out firstRow) || firstRow == null)
+                    firstRow = dataItems.Values.First();
+
+                foreach (var column in firstRow)
                 {
-                    dataTable.Columns.Add(column.Key, typeof(object)); // Use typeof according to your data type needs
+                    if (!dataTable.Columns.Contains(column.Key))
+                        dataTable.Columns.Add(column.Key, typeof(object));
                 }
 
                 foreach (var item in dataItems)
@@ -12842,7 +13029,9 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
                     DataRow row = dataTable.NewRow();
                     foreach (var column in item.Value)
                     {
-                        row[column.Key] = column.Value;
+                        if (!dataTable.Columns.Contains(column.Key))
+                            dataTable.Columns.Add(column.Key, typeof(object));
+                        row[column.Key] = JsonCellValue(column.Value);
                     }
                     dataTable.Rows.Add(row);
                 }
@@ -12862,62 +13051,26 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
         [Route("ExportListToPDF")]
         public IActionResult ExportListToPDF(bool isLandScape,string CompanyID,string UserID, [FromBody] JsonElement jsonData, [FromQuery] List<String> ColumnAName, [FromQuery] List<String> ColumnEName, [FromQuery] List<String> ColumnType, [FromQuery] List<String> HeaderParametersName, [FromQuery] List<String> HeaderParametersValue)
         {
-            string jsonString = jsonData.GetRawText();
-            //List<Dictionary<string, object>> dataItems = System.Text.Json.JsonSerializer.Deserialize<List<Dictionary<string, object>>>(jsonString);
+            ParseGridExportBody(jsonData, ColumnAName, ColumnEName, ColumnType,
+                out var dataItems, out var colA, out var colE, out _, out var bodyHeaderNames, out var bodyHeaderValues, out var bodyLandScape);
 
-            Dictionary<string, Dictionary<string, object>> dataItems = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, object>>>(jsonString);
+            DataTable dt = BuildGridExportTable(dataItems, colA, colE);
 
-            DataTable dataTable = ConvertToDataTable(dataItems);
+            List<string> headerNames = (bodyHeaderNames != null && bodyHeaderNames.Count > 0)
+                ? bodyHeaderNames
+                : (HeaderParametersName ?? new List<string>());
+            List<string> headerValues = (bodyHeaderValues != null && bodyHeaderValues.Count > 0)
+                ? bodyHeaderValues
+                : (HeaderParametersValue ?? new List<string>());
+            bool landscape = bodyLandScape ?? isLandScape;
 
-            DataTable dt = new DataTable();
-            for (int i = 0; i < ColumnAName.Count; i++)
+            List<List<string>> stringPairs = new List<List<string>>();
+            int pairCount = Math.Min(headerNames.Count, headerValues.Count);
+            for (int i = 0; i < pairCount; i++)
             {
-                string columnName = ColumnAName[i];
-                int count = 0;
-
-                for (int b = 0; b < dt.Columns.Count; b++)
-                {
-                    if (dt.Columns[b].ColumnName == columnName)
-                    {
-                        count++;
-                    }
-                }
-
-                if (count > 0)
-                {
-                    columnName = ColumnAName[i] + "_" + count;
-
-                    dt.Columns.Add(columnName);
-
-                }
-                else
-                {
-                    dt.Columns.Add(ColumnAName[i]);
-
-                }
+                stringPairs.Add(new List<string> { headerNames[i], headerValues[i] });
             }
-            for (int i = 0; i < dataTable.Rows.Count; i++)
-            {
-                dt.Rows.Add();
-                for (int ii = 0; ii < ColumnEName.Count; ii++)
-                {
-                    dt.Rows[i][ColumnAName[ii]] = dataTable.Rows[i][ColumnEName[ii]];
-                }
-            }
-
-            List<DataTable> dtlist = new List<DataTable>();
-            dtlist.Add(dt);
-            List<String> dtSheetName = new List<String>();
-            dtSheetName.Add("Sheet1");
-            List<List<string>> stringPairs = new List<List<string>>()
-        {
-           
-        };
-            for (int i = 0; i < HeaderParametersName.Count; i++)
-            {
-                stringPairs.Add(new List<string> { HeaderParametersName[i], HeaderParametersValue[i] });
-            }
-            return FastreporttoPDF(CreateDynamicFastReport(isLandScape,"Ar",dt, stringPairs, Simulate.Integer32(UserID),Simulate.Integer32( CompanyID)));
+            return FastreporttoPDF(CreateDynamicFastReport(landscape,"Ar",dt, stringPairs, Simulate.Integer32(UserID),Simulate.Integer32( CompanyID)));
 
 
         }
@@ -12925,16 +13078,23 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
         [Route("CreateDynamicFastReport")]
         Report CreateDynamicFastReport(bool isLandScape, string Lang,DataTable table, List<List<string>> parameters ,int UserID,int CompanyID)
         {
+            if (table == null)
+                table = new DataTable();
 
+            string[] originalColumnNames = new string[table.Columns.Count];
+            for (int i = 0; i < table.Columns.Count; i++)
+            {
+                originalColumnNames[i] = table.Columns[i].ColumnName;
+                table.Columns[i].ColumnName = "C" + i;
+            }
 
-         
-
-
-            // Create a new report instance
             Report report = new Report();
- 
             report.RegisterData(table, "SampleTable");
-            report.GetDataSource("SampleTable").Enabled = true;
+            var sampleSource = report.GetDataSource("SampleTable");
+            if (sampleSource != null)
+                sampleSource.Enabled = true;
+            if (parameters == null)
+                parameters = new List<List<string>>();
            
             // Add a new report page
             var page = new ReportPage();
@@ -13140,7 +13300,7 @@ select AccountID,ID as BusinessPartnerID,EmpCode,AName,Total
                 {
                    
                     Bounds = new RectangleF(startlocation, 0, columnWidth, Units.Centimeters * 0.7f),
-                    Text = table.Columns[i].ColumnName,
+                    Text = originalColumnNames[i],
                     VertAlign = VertAlign.Center,
                     HorzAlign = HorzAlign.Center,
                     Font = new System.Drawing.Font("Arial", 10, FontStyle.Bold),

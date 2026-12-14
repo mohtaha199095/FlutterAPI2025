@@ -93,7 +93,8 @@ namespace WebApplication2.cls
             var message = new MimeMessage();
             message.From.Add(new MailboxAddress(fromName, fromAddress));
             message.To.Add(MailboxAddress.Parse(recipientEmail.Trim()));
-            message.Subject = "Your admin portal verification code";
+            // Unique per email so Gmail does not fold new codes into an old conversation thread.
+            message.Subject = $"MT Softs admin code {otpCode} ({DateTime.Now:HH:mm})";
             message.Body = new TextPart("plain")
             {
                 Text =

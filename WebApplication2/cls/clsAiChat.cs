@@ -47,14 +47,14 @@ namespace WebApplication2.cls
                 Id = "employees_count",
                 Keywords = new[] { "employee", "employees", "staff", "موظف", "موظفين", "الموظفين" },
                 Sql = clsAiChatSql.CountTable("Employee"),
-                ResponseTemplateEn = "You have {0} active employees.",
-                ResponseTemplateAr = "لديك {0} موظف نشط.",
+                ResponseTemplateEn = "You have {0} employees.",
+                ResponseTemplateAr = "لديك {0} موظف.",
             },
             new ChatIntent
             {
                 Id = "products_count",
                 Keywords = new[] { "product", "products", "item", "items", "inventory", "منتج", "منتجات", "أصناف", "اصناف", "مخزون" },
-                Sql = clsAiChatSql.CountTable("Items"),
+                Sql = clsAiChatSql.CountActiveItems(),
                 ResponseTemplateEn = "You have {0} active products/items.",
                 ResponseTemplateAr = "لديك {0} صنف/منتج نشط.",
             },
@@ -79,13 +79,13 @@ namespace WebApplication2.cls
                 Id = "total_revenue",
                 Keywords = new[] { "revenue", "total sales", "sales total", "total revenue", "ايرادات", "إيرادات", "مبيعات", "اجمالي المبيعات", "إجمالي المبيعات", "ventes", "venta", "ventas", "umsatz", "chiffre" },
                 Sql = clsAiChatSql.SumSalesTotal(),
-                ResponseTemplateEn = "Total sales revenue is {0}.",
-                ResponseTemplateAr = "إجمالي الإيرادات من المبيعات هو {0}.",
+                ResponseTemplateEn = "Total sales (all time, sales + POS invoices) are {0}.",
+                ResponseTemplateAr = "إجمالي المبيعات (كل الفترات، فواتير المبيعات ونقاط البيع) هو {0}.",
             },
             new ChatIntent
             {
                 Id = "month_revenue",
-                Keywords = new[] { "this month sales", "month sales", "monthly sales", "sales this month", "revenue this month", "total sales this month", "مبيعات الشهر", "مبيعات هذا الشهر", "ايرادات الشهر", "إيرادات الشهر" },
+                Keywords = new[] { "this month sales", "month sales", "monthly sales", "sales this month", "revenue this month", "total sales this month", "sell this month", "sold this month", "مبيعات الشهر", "مبيعات هذا الشهر", "ايرادات الشهر", "إيرادات الشهر" },
                 Sql = clsAiChatSql.SumSalesTotal(clsAiChatSql.FilterThisMonth),
                 ResponseTemplateEn = "Sales this month are {0}.",
                 ResponseTemplateAr = "مبيعات هذا الشهر هي {0}.",
@@ -93,7 +93,7 @@ namespace WebApplication2.cls
             new ChatIntent
             {
                 Id = "today_sales",
-                Keywords = new[] { "today sales", "sales today", "مبيعات اليوم", "مبيعات اليوم" },
+                Keywords = new[] { "today sales", "sales today", "sell today", "sold today", "مبيعات اليوم", "مبيعات اليوم" },
                 Sql = clsAiChatSql.SumSalesTotal(clsAiChatSql.FilterToday),
                 ResponseTemplateEn = "Today's sales are {0}.",
                 ResponseTemplateAr = "مبيعات اليوم هي {0}.",
@@ -103,16 +103,16 @@ namespace WebApplication2.cls
                 Id = "invoice_count",
                 Keywords = new[] { "invoice", "invoices", "فاتورة", "فواتير", "عدد الفواتير" },
                 Sql = clsAiChatSql.CountInvoices(),
-                ResponseTemplateEn = "You have {0} invoices in total.",
-                ResponseTemplateAr = "لديك {0} فاتورة إجمالاً.",
+                ResponseTemplateEn = "You have {0} sales invoices (sales + POS, all time).",
+                ResponseTemplateAr = "لديك {0} فاتورة مبيعات (مبيعات ونقاط بيع، كل الفترات).",
             },
             new ChatIntent
             {
                 Id = "pending_invoices",
                 Keywords = new[] { "pending invoice", "pending invoices", "unpaid invoice", "فواتير معلقة", "فواتير غير مدفوعة" },
                 Sql = clsAiChatSql.CountInvoices(clsAiChatSql.FilterPendingInvoices),
-                ResponseTemplateEn = "You have {0} pending invoices.",
-                ResponseTemplateAr = "لديك {0} فاتورة معلقة.",
+                ResponseTemplateEn = "You have {0} unsettled sales invoices.",
+                ResponseTemplateAr = "لديك {0} فاتورة مبيعات غير مسددة.",
             },
             new ChatIntent
             {
@@ -135,8 +135,8 @@ namespace WebApplication2.cls
                 Id = "top_customers",
                 Keywords = new[] { "top customer", "top customers", "best customer", "best customers", "أفضل العملاء", "افضل العملاء", "أكبر العملاء" },
                 Sql = clsAiChatSql.TopCustomersBySales(),
-                ResponseTemplateEn = "Top customers by sales:",
-                ResponseTemplateAr = "أفضل العملاء حسب المبيعات:",
+                ResponseTemplateEn = "Top customers by sales (all time):",
+                ResponseTemplateAr = "أفضل العملاء حسب المبيعات (كل الفترات):",
                 IsList = true,
             },
             new ChatIntent
@@ -144,8 +144,8 @@ namespace WebApplication2.cls
                 Id = "recent_invoices",
                 Keywords = new[] { "recent invoice", "recent invoices", "latest invoice", "latest invoices", "آخر الفواتير", "اخر الفواتير", "أحدث الفواتير" },
                 Sql = clsAiChatSql.RecentInvoices(),
-                ResponseTemplateEn = "Recent invoices:",
-                ResponseTemplateAr = "آخر الفواتير:",
+                ResponseTemplateEn = "Recent sales invoices:",
+                ResponseTemplateAr = "آخر فواتير المبيعات:",
                 IsList = true,
             },
             new ChatIntent
@@ -178,8 +178,8 @@ namespace WebApplication2.cls
                 Id = "purchase_total",
                 Keywords = new[] { "purchase total", "total purchase", "purchases", "buying", "مشتريات", "اجمالي المشتريات", "إجمالي المشتريات", "شراء" },
                 Sql = clsAiChatSql.SumPurchaseTotal(),
-                ResponseTemplateEn = "Total purchases are {0}.",
-                ResponseTemplateAr = "إجمالي المشتريات هو {0}.",
+                ResponseTemplateEn = "Total purchases (all time) are {0}.",
+                ResponseTemplateAr = "إجمالي المشتريات (كل الفترات) هو {0}.",
             },
             new ChatIntent
             {
@@ -235,17 +235,17 @@ namespace WebApplication2.cls
                 Id = "top_vendors",
                 Keywords = new[] { "top vendor", "top vendors", "best supplier", "أفضل الموردين", "اكبر الموردين" },
                 Sql = clsAiChatSql.TopVendorsByPurchases(),
-                ResponseTemplateEn = "Top vendors by purchases:",
-                ResponseTemplateAr = "أكبر الموردين حسب المشتريات:",
+                ResponseTemplateEn = "Top vendors by purchases (all time):",
+                ResponseTemplateAr = "أكبر الموردين حسب المشتريات (كل الفترات):",
                 IsList = true,
             },
             new ChatIntent
             {
                 Id = "top_items",
-                Keywords = new[] { "top item", "top items", "best selling", "most sold", "أكثر الأصناف", "أفضل الأصناف", "الأصناف الأكثر" },
+                Keywords = new[] { "top item", "top items", "best selling", "most sold", "top selling", "selling items", "selling products", "top products", "top product", "best sellers", "best seller", "most selling", "أكثر الأصناف", "أفضل الأصناف", "الأصناف الأكثر", "الأكثر مبيعا", "الاكثر مبيعا" },
                 Sql = clsAiChatSql.TopItemsByQty(),
-                ResponseTemplateEn = "Top selling items by quantity:",
-                ResponseTemplateAr = "الأصناف الأكثر مبيعاً:",
+                ResponseTemplateEn = "Top selling items by quantity sold (sales + POS invoices, all time):",
+                ResponseTemplateAr = "الأصناف الأكثر مبيعاً حسب الكمية (فواتير المبيعات ونقاط البيع، كل الفترات):",
                 IsList = true,
             },
             new ChatIntent
@@ -292,10 +292,26 @@ namespace WebApplication2.cls
             new ChatIntent
             {
                 Id = "open_receivables",
-                Keywords = new[] { "open receivable", "outstanding receivable", "accounts receivable", "ar balance", "ذمم مدينة", "مديونية", "مستحقات" },
+                Keywords = new[] { "open receivable", "open receivables", "outstanding receivable", "outstanding receivables", "unsettled receivable", "overdue", "ذمم مفتوحة", "مستحقات", "غير مسددة" },
                 Sql = clsAiChatSql.OpenReceivableBalance(),
-                ResponseTemplateEn = "Total open receivables (unsettled debit) is {0}.",
-                ResponseTemplateAr = "إجمالي الذمم المدينة المفتوحة (غير المسددة) هو {0}.",
+                ResponseTemplateEn = "Open customer items due today or earlier (not yet settled) total {0}.",
+                ResponseTemplateAr = "إجمالي بنود العملاء المستحقة وغير المسددة حتى اليوم هو {0}.",
+            },
+            new ChatIntent
+            {
+                Id = "ar_balance",
+                Keywords = new[] { "accounts receivable", "receivable balance", "receivables", "ar balance", "customers balance", "ذمم مدينة", "الذمم المدينة", "مديونية", "رصيد العملاء" },
+                Sql = clsAiChatSql.RoleAccountBalance(clsAiChatSchema.AccountRefs.Customer),
+                ResponseTemplateEn = "Accounts receivable balance (customers account, from journal) is {0}.",
+                ResponseTemplateAr = "رصيد الذمم المدينة (حساب العملاء، من القيود) هو {0}.",
+            },
+            new ChatIntent
+            {
+                Id = "ap_balance",
+                Keywords = new[] { "accounts payable", "payable balance", "payables", "ap balance", "vendors balance", "suppliers balance", "ذمم دائنة", "الذمم الدائنة", "رصيد الموردين" },
+                Sql = clsAiChatSql.PayableBalance(),
+                ResponseTemplateEn = "Accounts payable balance (amount owed to vendors, from journal) is {0}.",
+                ResponseTemplateAr = "رصيد الذمم الدائنة (المستحق للموردين، من القيود) هو {0}.",
             },
             new ChatIntent
             {
@@ -310,8 +326,24 @@ namespace WebApplication2.cls
                 Id = "bank_balance",
                 Keywords = new[] { "bank balance", "banks balance", "رصيد البنك", "رصيد البنوك" },
                 Sql = clsAiChatSql.RoleAccountBalance(clsAiChatSchema.AccountRefs.Banks),
-                ResponseTemplateEn = "Bank account balance (from journal) is {0}.",
-                ResponseTemplateAr = "رصيد حساب البنوك (من القيود) هو {0}.",
+                ResponseTemplateEn = "Bank accounts balance (from journal) is {0}.",
+                ResponseTemplateAr = "رصيد حسابات البنوك (من القيود) هو {0}.",
+            },
+            new ChatIntent
+            {
+                Id = "cash_and_bank_balance",
+                Keywords = new[] { "cash and bank", "cash & bank", "cash and banks", "cash and bank balance", "cash and banks balance", "cash & bank balance", "liquidity", "النقد والبنوك", "الصندوق والبنوك", "رصيد النقد والبنوك", "رصيد الصندوق والبنوك", "السيولة" },
+                Sql = clsAiChatSql.CashAndBankBalance(),
+                ResponseTemplateEn = "Cash & bank balance (from journal) is {0}.",
+                ResponseTemplateAr = "رصيد النقد والبنوك (من القيود) هو {0}.",
+            },
+            new ChatIntent
+            {
+                Id = "sales_returns_total",
+                Keywords = new[] { "sales return", "sales returns", "returns", "refunds", "مرتجع", "مرتجعات", "مرتجعات المبيعات", "مردودات" },
+                Sql = clsAiChatSql.SumInvoiceTotalByTypes(clsAiChatSchema.DocTypes.SalesReturns),
+                ResponseTemplateEn = "Total sales returns (sales + POS returns, all time) are {0}.",
+                ResponseTemplateAr = "إجمالي مرتجعات المبيعات (مبيعات ونقاط بيع، كل الفترات) هو {0}.",
             },
         };
 
@@ -511,7 +543,7 @@ namespace WebApplication2.cls
 
             foreach (string prefix in accountPrefixes)
             {
-                int idx = normalized.IndexOf(prefix, StringComparison.Ordinal);
+                int idx = IndexOfWholeWord(normalized, prefix);
                 if (idx >= 0)
                 {
                     isAccount = true;
@@ -522,7 +554,7 @@ namespace WebApplication2.cls
 
             foreach (string prefix in partnerPrefixes)
             {
-                int idx = normalized.IndexOf(prefix, StringComparison.Ordinal);
+                int idx = IndexOfWholeWord(normalized, prefix);
                 if (idx >= 0)
                 {
                     string t = normalized[(idx + prefix.Length)..].Trim();
@@ -531,6 +563,24 @@ namespace WebApplication2.cls
             }
 
             return "";
+        }
+
+        /// <summary>Index of <paramref name="word"/> as a whole word (an Arabic "ال" before it is allowed).</summary>
+        private static int IndexOfWholeWord(string text, string word)
+        {
+            int from = 0;
+            while (from <= text.Length - word.Length)
+            {
+                int idx = text.IndexOf(word, from, StringComparison.Ordinal);
+                if (idx < 0) return -1;
+                int end = idx + word.Length;
+                bool endOk = end == text.Length || text[end] == ' ';
+                bool startOk = idx == 0 || text[idx - 1] == ' ' ||
+                               (idx >= 2 && text.Substring(idx - 2, 2) == "ال" && (idx == 2 || text[idx - 3] == ' '));
+                if (startOk && endOk) return idx;
+                from = idx + 1;
+            }
+            return -1;
         }
 
         private static string ExtractSearchTerm(string normalized) =>
@@ -568,7 +618,22 @@ namespace WebApplication2.cls
             }
 
             // Prefer more specific (multi-word) matches
-            return bestScore >= 2 ? best : null;
+            if (bestScore >= 2) return best;
+            if (bestScore != 1) return null;
+            bool shortQuestion = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 3;
+            return shortQuestion || HasQuantityCue(normalized) ? best : null;
+        }
+
+        private static bool HasQuantityCue(string normalized)
+        {
+            string[] cues =
+            {
+                "how many", "how much", "count", "number of", "total", "show", "list", "balance", "our",
+                "كم", "عدد", "اجمالي", "إجمالي", "مجموع", "قائمة", "اعرض", "أعرض", "رصيد"
+            };
+            string padded = " " + normalized + " ";
+            return cues.Any(c => padded.Contains(" " + c + " ", StringComparison.Ordinal) ||
+                                 normalized.StartsWith(c + " ", StringComparison.Ordinal));
         }
 
         private ChatIntent MatchDashboardWidget(string normalized, int companyId)
@@ -656,7 +721,7 @@ namespace WebApplication2.cls
                 string conn = sql.CreateDataBaseConnectionString(companyId);
                 SqlParameter[] parms = intent.Sql.Contains("@CompanyId", StringComparison.OrdinalIgnoreCase)
                     ? new[] { new SqlParameter("@CompanyId", SqlDbType.Int) { Value = companyId } }
-                    : null;
+                    : Array.Empty<SqlParameter>();
                 DataTable dt = sql.ExecuteQueryStatement(intent.Sql, conn, parms);
 
                 if (dt == null || dt.Rows.Count == 0)

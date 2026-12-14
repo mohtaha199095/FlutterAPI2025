@@ -357,7 +357,7 @@ namespace WebApplication2.cls
                     Name = "tbl_employee",
                     DescriptionEn = "Employees master",
                     DescriptionAr = "الموظفين",
-                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"))
+                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"), ("CompanyId", "CompanyID"))
                 },
                 ["Branch"] = new TableDef
                 {
@@ -365,7 +365,7 @@ namespace WebApplication2.cls
                     Name = "tbl_Branch",
                     DescriptionEn = "Branches",
                     DescriptionAr = "الفروع",
-                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"))
+                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"), ("CompanyId", "CompanyID"))
                 },
                 ["Department"] = new TableDef
                 {
@@ -373,7 +373,7 @@ namespace WebApplication2.cls
                     Name = "tbl_Department",
                     DescriptionEn = "Departments",
                     DescriptionAr = "الأقسام",
-                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"))
+                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"), ("CompanyId", "CompanyID"))
                 },
                 ["CostCenter"] = new TableDef
                 {
@@ -381,7 +381,7 @@ namespace WebApplication2.cls
                     Name = "tbl_CostCenter",
                     DescriptionEn = "Cost centers",
                     DescriptionAr = "مراكز التكلفة",
-                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"))
+                    Columns = Cols(("Pk", "ID"), ("NameAr", "AName"), ("NameEn", "EName"), ("CompanyId", "CompanyID"))
                 }
             };
 

@@ -370,3 +370,8 @@ MigrationBackup/
 FodyWeavers.xsd
 /WebApplication2/WebApplication2.csproj
 /WebApplication2/WebApplication2.csproj
+
+# Smart chat OpenAI key (server-only, never commit)
+**/AiChatKey.txt
+# Key that decrypts ENC:v1: values in appsettings*.json (never commit)
+**/SecretsKey.txt

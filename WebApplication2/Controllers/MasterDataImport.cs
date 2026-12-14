@@ -473,7 +473,7 @@ namespace WebApplication2.Controllers
                                              Simulate.String(dt.Rows[i]["BankAccountNumber"]),
                                              dt.Columns.Contains("Note") ? Simulate.String(dt.Rows[i]["Note"]) : "", trn
 
-                                ); if (A == 0)
+                                ); if (A <= 0)
                                 {
                                     IsSaved = false;
                                 }
@@ -501,7 +501,7 @@ namespace WebApplication2.Controllers
                                          Simulate.String(dt.Rows[i]["BankName"]),
                                              Simulate.String(dt.Rows[i]["BankAccountNumber"]),
                                              dt.Columns.Contains("Note") ? Simulate.String(dt.Rows[i]["Note"]) : "",  
-                                         trn                                ); if (A == 0)
+                                         trn                                ); if (A <= 0)
                                 {
                                     IsSaved = false;
                                 }

@@ -250,7 +250,7 @@ namespace WebApplication2.cls.Reports
                 : config.FastReportFileName;
 
             // 1) DB stored XML
-            string storedXml = StripFrxBom(config.ReportFrxXml);
+            string storedXml = NormalizeFrxCharRefs(StripFrxBom(config.ReportFrxXml));
             if (IsValidFrxXml(storedXml))
                 return storedXml;
 
@@ -413,7 +413,7 @@ namespace WebApplication2.cls.Reports
                 : config.FastReportFileName;
 
             // 1) DB stored XML
-            string storedXml = StripFrxBom(config.ReportFrxXml);
+            string storedXml = NormalizeFrxCharRefs(StripFrxBom(config.ReportFrxXml));
             if (IsValidFrxXml(storedXml))
             {
                 try
@@ -484,6 +484,22 @@ namespace WebApplication2.cls.Reports
                 return xml;
 
             return xml.TrimStart('\uFEFF', '\u200B', '\uFFFE');
+        }
+
+        /// <summary>
+        /// .NET XmlWriter writes newlines inside attributes as hex references (&amp;#xD;&amp;#xA;),
+        /// but FastReport's own XML parser only understands decimal ones (&amp;#13;&amp;#10;) and
+        /// fails with "Input string was not in a correct format". Rewrites hex refs to decimal.
+        /// </summary>
+        public static string NormalizeFrxCharRefs(string xml)
+        {
+            if (string.IsNullOrEmpty(xml) || !xml.Contains("&#x", StringComparison.OrdinalIgnoreCase))
+                return xml;
+
+            return System.Text.RegularExpressions.Regex.Replace(
+                xml,
+                "&#[xX]([0-9A-Fa-f]{1,6});",
+                m => "&#" + Convert.ToInt32(m.Groups[1].Value, 16) + ";");
         }
 
         public static bool IsValidFrxXml(string xml)

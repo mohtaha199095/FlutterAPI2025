@@ -76,7 +76,23 @@ namespace WebApplication2.cls
         public static bool TryExtractNamedBalanceQuery(string normalized, string rawMessage, out string name)
         {
             name = ExtractNameFromBalanceQuery(normalized, rawMessage);
-            return !string.IsNullOrWhiteSpace(name) && name.Length >= 2 && !IsGenericBalanceTarget(name);
+            if (string.IsNullOrWhiteSpace(name) || name.Length < 2 || IsGenericBalanceTarget(name))
+                return false;
+            return !RawBalanceTargetIsGeneric(normalized ?? "");
+        }
+
+        private static bool RawBalanceTargetIsGeneric(string normalized)
+        {
+            foreach (string marker in new[] { "رصيد", "balance of", "balance for", "balance" })
+            {
+                int idx = normalized.IndexOf(marker, StringComparison.Ordinal);
+                if (idx < 0) continue;
+                string after = normalized[(idx + marker.Length)..].Trim().TrimEnd('?', '؟', '.', '!');
+                string before = normalized[..idx].Trim();
+                if (after.Length > 0 && IsGenericBalanceTarget(after)) return true;
+                if (after.Length == 0 && before.Length > 0 && IsGenericBalanceTarget(before)) return true;
+            }
+            return false;
         }
 
         private static bool IsEntityPending(string action) =>
@@ -337,7 +353,11 @@ namespace WebApplication2.cls
             string[] generic =
             {
                 "الصندوق", "صندوق", "البنك", "بنك", "bank", "cash", "النقد", "نقد",
-                "الذمم", "ذمم مدينة", "ذمم", "open receivable", "receivables"
+                "الذمم", "ذمم مدينة", "ذمم", "open receivable", "receivables",
+                "البنوك", "بنوك", "banks", "العملاء", "عملاء", "الزبائن", "customers", "customer",
+                "الموردين", "موردين", "الموردون", "vendors", "vendor", "suppliers", "supplier",
+                "النقد والبنوك", "الصندوق والبنوك", "السيولة", "liquidity", "cash and bank", "cash and banks",
+                "ذمم دائنة", "الذمم الدائنة", "الذمم المدينة", "payables", "receivable", "payable"
             };
             return generic.Any(g => n.Equals(g, StringComparison.OrdinalIgnoreCase));
         }
@@ -997,7 +1017,7 @@ namespace WebApplication2.cls
 
             string sql = $@"SELECT TOP {MaxCandidates} ID, EName, AName, Tel, Email, Type, CommercialName
                             FROM tbl_BusinessPartner
-                            WHERE Active = 1 AND ({string.Join(" OR ", wheres)})
+                            WHERE CompanyID = @CompanyId AND Active = 1 AND ({string.Join(" OR ", wheres)})
                             ORDER BY EName";
 
             return Execute(companyId, sql, parms.ToArray());
@@ -1005,7 +1025,7 @@ namespace WebApplication2.cls
 
         private static DataTable QueryPartnersBroad(int companyId) =>
             Execute(companyId,
-                $"SELECT TOP {MaxCandidates} ID, EName, AName, Tel, Email, Type, CommercialName FROM tbl_BusinessPartner WHERE Active = 1 ORDER BY EName",
+                $"SELECT TOP {MaxCandidates} ID, EName, AName, Tel, Email, Type, CommercialName FROM tbl_BusinessPartner WHERE CompanyID = @CompanyId AND Active = 1 ORDER BY EName",
                 null);
 
         private static DataTable QueryAccounts(string term, int companyId)
@@ -1023,7 +1043,7 @@ namespace WebApplication2.cls
 
             string sql = $@"SELECT TOP {MaxCandidates} ID, AccountNumber, AName, EName
                             FROM tbl_Accounts
-                            WHERE ({string.Join(" OR ", wheres)})
+                            WHERE CompanyID = @CompanyId AND ({string.Join(" OR ", wheres)})
                             ORDER BY AccountNumber";
 
             return Execute(companyId, sql, parms.ToArray());
@@ -1031,7 +1051,7 @@ namespace WebApplication2.cls
 
         private static DataTable QueryAccountsBroad(int companyId) =>
             Execute(companyId,
-                $"SELECT TOP {MaxCandidates} ID, AccountNumber, AName, EName FROM tbl_Accounts ORDER BY AccountNumber",
+                $"SELECT TOP {MaxCandidates} ID, AccountNumber, AName, EName FROM tbl_Accounts WHERE CompanyID = @CompanyId ORDER BY AccountNumber",
                 null);
 
         private static DataTable QueryBanks(string term, int companyId)
@@ -1052,7 +1072,6 @@ namespace WebApplication2.cls
                             WHERE CompanyID = @CompanyId AND ({string.Join(" OR ", wheres)})
                             ORDER BY EName";
 
-            parms.Add(new SqlParameter("@CompanyId", SqlDbType.Int) { Value = companyId });
             return Execute(companyId, sql, parms.ToArray());
         }
 
@@ -1079,7 +1098,6 @@ namespace WebApplication2.cls
                             WHERE CompanyID = @CompanyId AND ({string.Join(" OR ", wheres)})
                             ORDER BY EName";
 
-            parms.Add(new SqlParameter("@CompanyId", SqlDbType.Int) { Value = companyId });
             return Execute(companyId, sql, parms.ToArray());
         }
 
@@ -1120,9 +1138,16 @@ namespace WebApplication2.cls
 
         private static DataTable Execute(int companyId, string sql, SqlParameter[] parms)
         {
+            var allParms = new List<SqlParameter>(parms ?? Array.Empty<SqlParameter>());
+            if (sql.Contains("@CompanyId", StringComparison.OrdinalIgnoreCase) &&
+                !allParms.Any(p => string.Equals(p.ParameterName, "@CompanyId", StringComparison.OrdinalIgnoreCase)))
+            {
+                allParms.Add(new SqlParameter("@CompanyId", SqlDbType.Int) { Value = companyId });
+            }
+
             clsSQL db = new clsSQL();
             string conn = db.CreateDataBaseConnectionString(companyId);
-            return db.ExecuteQueryStatement(sql, conn, parms) ?? new DataTable();
+            return db.ExecuteQueryStatement(sql, conn, allParms.ToArray()) ?? new DataTable();
         }
 
         private static string FormatPartnerRow(DataRow row, string lang, int companyId = 0)

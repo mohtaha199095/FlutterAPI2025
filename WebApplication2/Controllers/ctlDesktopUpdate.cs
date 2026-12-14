@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
 using System;
 using System.Data;
+using System.Globalization;
 using WebApplication2.cls;
 
 namespace WebApplication2.Controllers
@@ -50,13 +51,22 @@ namespace WebApplication2.Controllers
             int BuildNumber = 0,
             string MachineName = "",
             string DeviceLabel = "",
-            string LocalStatus = "Idle")
+            string LocalStatus = "Idle",
+            int PendingInvoices = -1,
+            string OldestPendingAt = "",
+            int CashDrawerID = 0,
+            string CashierName = "")
         {
             if (!Guid.TryParse(DeviceGuid, out var guid) || guid == Guid.Empty)
                 return BadRequest(new { ok = false, message = "DeviceGuid is required." });
 
+            DateTime? oldestPending = null;
+            if (DateTime.TryParse(OldestPendingAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+                oldestPending = parsed.Kind == DateTimeKind.Utc ? parsed.ToLocalTime() : parsed;
+
             var cls = new clsDesktopUpdate();
-            var dt = cls.Heartbeat(guid, CompanyID, AppVersion, BuildNumber, MachineName, DeviceLabel, LocalStatus);
+            var dt = cls.Heartbeat(guid, CompanyID, AppVersion, BuildNumber, MachineName, DeviceLabel, LocalStatus,
+                PendingInvoices, oldestPending, CashDrawerID, CashierName);
             if (dt == null || dt.Rows.Count == 0)
                 return Ok(new { ok = true, command = "None", pollSeconds = 300 });
 
@@ -92,11 +102,11 @@ namespace WebApplication2.Controllers
 
         [HttpGet]
         [Route("SelectDevices")]
-        public IActionResult SelectDevices(int CompanyID = 0, string Search = "", int TopN = 200, int Offset = 0, bool StaleOnly = false)
+        public IActionResult SelectDevices(int CompanyID = 0, string Search = "", int TopN = 200, int Offset = 0, bool StaleOnly = false, bool UnsyncedOnly = false)
         {
             if (!TryAuthorizeAdmin(out IActionResult errorResult, out _)) return errorResult;
 
-            var dt = new clsDesktopUpdate().SelectDevices(CompanyID, Search, TopN, Offset, StaleOnly);
+            var dt = new clsDesktopUpdate().SelectDevices(CompanyID, Search, TopN, Offset, StaleOnly, UnsyncedOnly);
             return Content(dt != null && dt.Rows.Count > 0 ? JsonConvert.SerializeObject(dt) : "[]", "application/json");
         }
 

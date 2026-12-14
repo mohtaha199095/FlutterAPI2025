@@ -431,33 +431,51 @@ namespace WebApplication2
         #region ExecuteStatement
         public int ExecuteNonQueryStatement(string SqlStatement, string conString, SqlParameter[] Prm = null, SqlTransaction trn = null)
         {
-            SqlConnection con = new SqlConnection(conString);
+            // When a transaction is supplied, use its live connection only.
+            // Creating a second SqlConnection here used to leave Command.Connection null
+            // if the transaction's connection had already been closed/disposed.
+            SqlConnection con = null;
+            bool ownConnection = trn == null;
 
             try
             {
-                if (trn == null)
+                if (ownConnection)
+                {
+                    if (string.IsNullOrWhiteSpace(conString))
+                        throw new InvalidOperationException("ExecuteNonQuery: connection string is empty.");
+                    con = new SqlConnection(conString);
                     Command = new SqlCommand(SqlStatement, con);
+                }
                 else
+                {
+                    if (trn.Connection == null)
+                        throw new InvalidOperationException(
+                            "ExecuteNonQuery: Connection property has not been initialized (transaction connection is null).");
+                    if (trn.Connection.State != ConnectionState.Open)
+                        throw new InvalidOperationException(
+                            "ExecuteNonQuery: transaction connection is not open (state=" + trn.Connection.State + ").");
                     Command = new SqlCommand(SqlStatement, trn.Connection, trn);
+                }
+
                 if (Command.Parameters.Count > 0)
                     Command.Parameters.Clear();
                 Command.CommandType = CommandType.Text;
                 Command.CommandText = SqlStatement;
+                Command.CommandTimeout = 0;
                 if (Prm != null)
                 {
                     Command.Parameters.AddRange(CloneParameters(Prm));
-
                 }
-                if (trn == null)
+                if (ownConnection)
                     con.Open();
                 int RowEffected = Command.ExecuteNonQuery();
-                if (trn == null)
+                if (ownConnection)
                     con.Close();
                 return RowEffected;
             }
             catch (Exception ex)
             {
-                if (con.State == ConnectionState.Open)
+                if (ownConnection && con != null && con.State == ConnectionState.Open)
                     con.Close();
                 throw ex;
             }

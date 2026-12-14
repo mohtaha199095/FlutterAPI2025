@@ -85,7 +85,7 @@ select PaymentMethodID from tbl_InvoiceHeader where PaymentMethodID=@PaymentMeth
 
         }
         public int InsertPaymentMethod(string AName, string EName, int BranchID, int GLAccountID, int GLSubAccountID,
-            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int CompanyID, int CreationUserId)
+            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int CompanyID, int CreationUserId, int? IntegrationType = null)
         {
             try
             {
@@ -109,10 +109,11 @@ select PaymentMethodID from tbl_InvoiceHeader where PaymentMethodID=@PaymentMeth
                   new SqlParameter("@CompanyID", SqlDbType.Int) { Value = CompanyID },
                    new SqlParameter("@CreationUserId", SqlDbType.Int) { Value = CreationUserId },
                      new SqlParameter("@CreationDate", SqlDbType.DateTime) { Value = DateTime.Now },
+                     new SqlParameter("@IntegrationType", SqlDbType.Int) { Value = IntegrationType.HasValue ? (object)IntegrationType.Value : DBNull.Value },
                 };
 
-                string a = @"insert into tbl_PaymentMethod(AName,EName,BranchID,GLAccountID,GLSubAccountID,IsCash,IsBank,IsDebit,ShowOnPOS,CompanyID,CreationUserId,CreationDate)
-                           OUTPUT INSERTED.ID values(@AName,@EName,@BranchID,@GLAccountID,@GLSubAccountID,@IsCash,@IsBank,@IsDebit,@ShowOnPOS,@CompanyID,@CreationUserId,@CreationDate)";
+                string a = @"insert into tbl_PaymentMethod(AName,EName,BranchID,GLAccountID,GLSubAccountID,IsCash,IsBank,IsDebit,ShowOnPOS,IntegrationType,CompanyID,CreationUserId,CreationDate)
+                           OUTPUT INSERTED.ID values(@AName,@EName,@BranchID,@GLAccountID,@GLSubAccountID,@IsCash,@IsBank,@IsDebit,@ShowOnPOS,ISNULL(@IntegrationType,0),@CompanyID,@CreationUserId,@CreationDate)";
 
                 return Simulate.Integer32(clsSQL.ExecuteScalar(a, prm, clsSQL.CreateDataBaseConnectionString(CompanyID)));
 
@@ -126,7 +127,7 @@ select PaymentMethodID from tbl_InvoiceHeader where PaymentMethodID=@PaymentMeth
 
         }
         public int UpdatePaymentMethod(int ID, string AName, string EName, int BranchID, int GLAccountID, int GLSubAccountID,
-            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int ModificationUserId,int CompanyID)
+            bool IsCash, bool IsBank, bool IsDebit, bool ShowOnPOS, int ModificationUserId,int CompanyID, int? IntegrationType = null)
         {
             try
             {
@@ -150,7 +151,9 @@ select PaymentMethodID from tbl_InvoiceHeader where PaymentMethodID=@PaymentMeth
 
                          new SqlParameter("@ModificationUserId", SqlDbType.Int) { Value = ModificationUserId },
                      new SqlParameter("@ModificationDate", SqlDbType.DateTime) { Value = DateTime.Now },
+                     new SqlParameter("@IntegrationType", SqlDbType.Int) { Value = IntegrationType.HasValue ? (object)IntegrationType.Value : DBNull.Value },
                 };
+                // Older clients don't send IntegrationType; keep the stored value for them.
                 int A = clsSQL.ExecuteNonQueryStatement(@"update tbl_PaymentMethod set 
                        AName=@AName,
                        EName=@EName,
@@ -161,7 +164,7 @@ IsCash=@IsCash,
 IsBank=@IsBank,
 IsDebit=@IsDebit,
 ShowOnPOS=@ShowOnPOS,
-
+IntegrationType=ISNULL(@IntegrationType, IntegrationType),
 
 
 

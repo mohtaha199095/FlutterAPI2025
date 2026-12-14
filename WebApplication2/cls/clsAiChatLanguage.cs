@@ -64,17 +64,7 @@ namespace WebApplication2.cls
 
         public static string NotConfiguredMessage(string lang) =>
             IsArabic(lang)
-                ? "🤖 **وضع المساعد الأساسي** (بدون ذكاء اصطناعي)\n\n" +
-                  "لتفعيل محادثة ذكية مثل ChatGPT تفهم أي سؤال وترد بلغتك:\n" +
-                  "1. عيّن متغير البيئة `AiChat__ApiKey` (مفضل) أو عدّل `appsettings.json`\n" +
-                  "2. عيّن `AiChat:Enabled` = true\n" +
-                  "3. أو استخدم **Ollama** محلياً: Provider=Ollama, BaseUrl=http://localhost:11434/v1\n\n" +
-                  "حالياً يمكنني الإجابة على أسئلة محددة عن البيانات والإرشاد. جرّب: «كم عدد العملاء؟»"
-                : "🤖 **Basic assistant mode** (no AI model connected)\n\n" +
-                  "For ChatGPT-like conversation that understands any question in your language:\n" +
-                  "1. Set environment variable `AiChat__ApiKey` (recommended) OR edit `appsettings.json`\n" +
-                  "2. Set `AiChat:Enabled` = true\n" +
-                  "3. Or use local **Ollama**: Provider=Ollama, BaseUrl=http://localhost:11434/v1\n\n" +
-                  "I can still answer specific data and guide questions. Try: «how many customers?»";
+                ? "ℹ️ أعمل حالياً في **الوضع الأساسي** — أفهم الأسئلة المحددة أفضل. جرّب: «كم عدد العملاء؟» أو «مبيعات هذا الشهر» أو «كيف أنشئ فاتورة مبيعات؟»"
+                : "ℹ️ I'm running in **basic mode** — specific questions work best. Try: «how many customers?», «sales this month» or «how to create a sales invoice?»";
     }
 }

@@ -9,6 +9,7 @@ using System.Data;
 using System.IO;
 using System.Linq;
 using WebApplication2.cls;
+using WebApplication2.MainClasses;
 
 namespace WebApplication2.Controllers
 {
@@ -81,8 +82,8 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
         string PurchaseRefundScript = @"
         select sum(tbl_InvoiceDetails.PriceBeforeTax) as PriceBeforeTax,
                Taxpercentage,
-               sum(PriceBeforeTax)* taxpercentage TotalAfterTax,
-                       sum(PriceBeforeTax*(1+ taxpercentage)) TotalAfterTax,
+               sum(PriceBeforeTax*(1+ taxpercentage)) TotalAfterTax,
+               sum(taxamount) Taxamount,
                tbl_Tax.AName TaxAName
         from tbl_InvoiceDetails
         left join tbl_Tax on tbl_Tax.ID = tbl_InvoiceDetails.TaxID
@@ -90,57 +91,134 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
           and tbl_InvoiceDetails.InvoiceDate between @date1 and @date2
         group by taxpercentage, tbl_Tax.AName
         order by taxpercentage";
+
+        /// Manual JL posts to tax accounts (excludes invoice/financing auto JVs to avoid double count).
+        /// If sales and purchase tax share the same GL account, lines are counted once under sales
+        /// (Credit-Debit) so payments/settlements do not inflate purchase (input) tax.
+        const string JournalTaxLinesScript = @"
+        select
+            cast(0 as decimal(18,3)) as PriceBeforeTax,
+            cast(0 as decimal(18,6)) as Taxpercentage,
+            sum(case when @isSales = 1 then isnull(d.Credit,0) - isnull(d.Debit,0)
+                     else isnull(d.Debit,0) - isnull(d.Credit,0) end) as Taxamount,
+            sum(case when @isSales = 1 then isnull(d.Credit,0) - isnull(d.Debit,0)
+                     else isnull(d.Debit,0) - isnull(d.Credit,0) end) as TotalAfterTax,
+            case
+                when nullif(ltrim(rtrim(isnull(h.Notes,''))), '') is not null
+                    then N'قيد ' + isnull(h.JVNumber,'') + N' - ' + h.Notes
+                else N'قيد ' + isnull(h.JVNumber,'')
+            end as TaxAName
+        from tbl_JournalVoucherDetails d
+        inner join tbl_JournalVoucherHeader h on h.Guid = d.ParentGuid
+        where d.AccountID <> 0
+          and cast(h.VoucherDate as date) between @date1 and @date2
+          and not exists (select 1 from tbl_InvoiceHeader i where i.JVGuid = h.Guid)
+          and not exists (select 1 from tbl_FinancingDetails f where f.JVGuid = h.Guid)
+          and not exists (select 1 from tbl_FinancingHeader fh where fh.JVGuid = h.Guid)
+          and (
+                (@isSales = 1 and (
+                    (@sales1 <> 0 and d.AccountID = @sales1) or (@sales2 <> 0 and d.AccountID = @sales2)
+                ))
+                or
+                (@isSales = 0 and (
+                    ((@purch1 <> 0 and d.AccountID = @purch1) or (@purch2 <> 0 and d.AccountID = @purch2))
+                    and not ((@sales1 <> 0 and d.AccountID = @sales1) or (@sales2 <> 0 and d.AccountID = @sales2))
+                ))
+              )
+        group by h.Guid, h.JVNumber, h.Notes
+        having sum(case when @isSales = 1 then isnull(d.Credit,0) - isnull(d.Debit,0)
+                        else isnull(d.Debit,0) - isnull(d.Credit,0) end) <> 0
+        order by h.JVNumber";
+
+        private static int GetTaxAccountId(clsSQL clsSQL, string connStr, int accountRefId, int companyId)
+        {
+            SqlParameter[] prm =
+            {
+                new SqlParameter("@AccountRefID", SqlDbType.Int) { Value = accountRefId },
+                new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
+            };
+            DataTable dt = clsSQL.ExecuteQueryStatement(
+                @"select top 1 AccountID from tbl_AccountSetting
+                  where Active = 1 and AccountRefID = @AccountRefID
+                    and (CompanyID = @CompanyID or @CompanyID = 0)
+                    and isnull(AccountID, 0) <> 0
+                  order by ID desc",
+                connStr, prm);
+            if (dt == null || dt.Rows.Count == 0) return 0;
+            return Simulate.Integer32(dt.Rows[0]["AccountID"]);
+        }
+
+        private static SqlParameter[] DateParams(DateTime date1, DateTime date2) => new[]
+        {
+            new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
+            new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
+        };
+
+        private static SqlParameter[] JournalTaxParams(
+            DateTime date1, DateTime date2,
+            int sales1, int sales2, int purch1, int purch2, bool isSales) => new[]
+        {
+            new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
+            new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
+            new SqlParameter("@sales1", SqlDbType.Int) { Value = sales1 },
+            new SqlParameter("@sales2", SqlDbType.Int) { Value = sales2 },
+            new SqlParameter("@purch1", SqlDbType.Int) { Value = purch1 },
+            new SqlParameter("@purch2", SqlDbType.Int) { Value = purch2 },
+            new SqlParameter("@isSales", SqlDbType.Bit) { Value = isSales },
+        };
+
+        private sealed class TaxReportTables
+        {
+            public DataTable Sales;
+            public DataTable SalesRefund;
+            public DataTable Purchase;
+            public DataTable PurchaseRefund;
+            public DataTable SalesJournal;
+            public DataTable PurchaseJournal;
+        }
+
+        private TaxReportTables LoadTaxReportTables(int CompanyID, DateTime date1, DateTime date2)
+        {
+            clsSQL clsSQL = new clsSQL();
+            string connStr = clsSQL.CreateDataBaseConnectionString(CompanyID);
+
+            int salesTaxAcc = GetTaxAccountId(clsSQL, connStr, (int)clsEnum.AccountMainSetting.SalesTaxAccount, CompanyID);
+            int specialSalesTaxAcc = GetTaxAccountId(clsSQL, connStr, (int)clsEnum.AccountMainSetting.SpecialSalesTaxAccount, CompanyID);
+            int purchaseTaxAcc = GetTaxAccountId(clsSQL, connStr, (int)clsEnum.AccountMainSetting.PurchaseTaxAccount, CompanyID);
+            int specialPurchaseTaxAcc = GetTaxAccountId(clsSQL, connStr, (int)clsEnum.AccountMainSetting.SpecialPurchaseTaxAccount, CompanyID);
+
+            var journalPrmSales = JournalTaxParams(date1, date2, salesTaxAcc, specialSalesTaxAcc, purchaseTaxAcc, specialPurchaseTaxAcc, isSales: true);
+            var journalPrmPurch = JournalTaxParams(date1, date2, salesTaxAcc, specialSalesTaxAcc, purchaseTaxAcc, specialPurchaseTaxAcc, isSales: false);
+
+            return new TaxReportTables
+            {
+                Sales = clsSQL.ExecuteQueryStatement(SalesScript, connStr, DateParams(date1, date2)),
+                SalesRefund = clsSQL.ExecuteQueryStatement(SalesRefundScript, connStr, DateParams(date1, date2)),
+                Purchase = clsSQL.ExecuteQueryStatement(PurchaseScript, connStr, DateParams(date1, date2)),
+                PurchaseRefund = clsSQL.ExecuteQueryStatement(PurchaseRefundScript, connStr, DateParams(date1, date2)),
+                SalesJournal = clsSQL.ExecuteQueryStatement(JournalTaxLinesScript, connStr, journalPrmSales),
+                PurchaseJournal = clsSQL.ExecuteQueryStatement(JournalTaxLinesScript, connStr, journalPrmPurch),
+            };
+        }
+
         [HttpGet]
         [Route("GetTaxReport")]
         public IActionResult GetTaxReport(int CompanyID,DateTime date1,DateTime date2)
         {
             try
             {
-                SqlParameter[] prm1 =
-            {
-                    new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString( date1 ) },
-                      new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString( date2 ) },
-              };
-                SqlParameter[] prm2 =
-          {
-                    new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString( date1 ) },
-                      new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString( date2 ) },
-              };
-                SqlParameter[] prm3 =
-          {
-                    new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString( date1 ) },
-                      new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString( date2 ) },
-              };
-                SqlParameter[] prm4 =
-          {
-                    new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString( date1 ) },
-                      new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString( date2 ) },
-              };
-                clsSQL clsSQL= new clsSQL();
-                
-                DataTable dtSalesTaxDetails = clsSQL.ExecuteQueryStatement(SalesScript, clsSQL.CreateDataBaseConnectionString(CompanyID),prm1);
-                // ========================================
-                 
-                DataTable dtSalesRefundTaxDetails = clsSQL.ExecuteQueryStatement(SalesRefundScript, clsSQL.CreateDataBaseConnectionString(CompanyID), prm2);
-                // ========================================
-                
-                DataTable dtPurchaseTaxDetails = clsSQL.ExecuteQueryStatement(PurchaseScript, clsSQL.CreateDataBaseConnectionString(CompanyID), prm3);
-
-                // ========================================
-              
-                DataTable dtPurchaseRefundTaxDetails = clsSQL.ExecuteQueryStatement(PurchaseRefundScript, clsSQL.CreateDataBaseConnectionString(CompanyID), prm4);
-
-
+                var tables = LoadTaxReportTables(CompanyID, date1, date2);
 
                 var result = new
                 {
-                    sales = DataTableToList(dtSalesTaxDetails),
-                    salesRefund = DataTableToList(dtSalesRefundTaxDetails),
-                    purchase = DataTableToList(dtPurchaseTaxDetails),
-                    purchaseRefund = DataTableToList(dtPurchaseRefundTaxDetails),
+                    sales = DataTableToList(tables.Sales),
+                    salesRefund = DataTableToList(tables.SalesRefund),
+                    purchase = DataTableToList(tables.Purchase),
+                    purchaseRefund = DataTableToList(tables.PurchaseRefund),
+                    salesJournal = DataTableToList(tables.SalesJournal),
+                    purchaseJournal = DataTableToList(tables.PurchaseJournal),
                 };
 
-                // Option A (recommended): return proper JSON response
                 return Ok(result);
             }
             catch
@@ -170,37 +248,14 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
         [Route("GetTaxReportExcel")]
         public FileContentResult GetTaxReportExcel(int CompanyID, DateTime date1, DateTime date2)
         {
-            // ── 1. Run the same 4 queries as GetTaxReport ──────────────────────────────
-            SqlParameter[] prm1 =
-            {
-        new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
-        new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
-    };
-            SqlParameter[] prm2 =
-            {
-        new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
-        new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
-    };
-            SqlParameter[] prm3 =
-            {
-        new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
-        new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
-    };
-            SqlParameter[] prm4 =
-            {
-        new SqlParameter("@date1", SqlDbType.Date) { Value = Simulate.DateString(date1) },
-        new SqlParameter("@date2", SqlDbType.Date) { Value = Simulate.DateString(date2) },
-    };
-
-            clsSQL clsSQL = new clsSQL();
-            string connStr = clsSQL.CreateDataBaseConnectionString(CompanyID);
-
-        
-
-            DataTable dtSales = clsSQL.ExecuteQueryStatement(SalesScript, connStr, prm1);
-            DataTable dtSalesRefund = clsSQL.ExecuteQueryStatement(SalesRefundScript, connStr, prm2);
-            DataTable dtPurchase = clsSQL.ExecuteQueryStatement(PurchaseScript, connStr, prm3);
-            DataTable dtPurchaseRefund = clsSQL.ExecuteQueryStatement(PurchaseRefundScript, connStr, prm4);
+            // ── 1. Same queries as GetTaxReport (includes manual JL tax lines) ─────────
+            var tables = LoadTaxReportTables(CompanyID, date1, date2);
+            DataTable dtSales = tables.Sales;
+            DataTable dtSalesRefund = tables.SalesRefund;
+            DataTable dtPurchase = tables.Purchase;
+            DataTable dtPurchaseRefund = tables.PurchaseRefund;
+            DataTable dtSalesJournal = tables.SalesJournal;
+            DataTable dtPurchaseJournal = tables.PurchaseJournal;
 
             // ── 2. Build Excel matching the attached report layout ─────────────────────
             using (XLWorkbook wb = new XLWorkbook())
@@ -351,6 +406,12 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
 
                 WriteTaxLines(dtPurchase, "مشتريات اخرى");
 
+                if (dtPurchaseJournal.Rows.Count > 0)
+                {
+                    MergeTitle("قيود ضريبة مشتريات (يومية)", colHeader);
+                    WriteTaxLines(dtPurchaseJournal, "قيد ضريبة مشتريات");
+                }
+
                 // Exempt purchases (taxpercentage = 0)
                 decimal exemptPurchBefore = dtPurchase.Rows.Cast<DataRow>()
                     .Where(r => Simulate.decimal_(r["Taxpercentage"]) == 0)
@@ -360,8 +421,8 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
                 //DataRow("مشتريات خاضعة بنسبة 10%", 0, 0.1m, 0);
                 //DataRow("مصاريف خاضعة", 0, 0.16m, 0);
 
-                decimal purchBefore = SumBefore(dtPurchase) - SumBefore(dtPurchaseRefund);
-                decimal purchTax = SumTax(dtPurchase) - SumTax(dtPurchaseRefund);
+                decimal purchBefore = SumBefore(dtPurchase) + SumBefore(dtPurchaseJournal) - SumBefore(dtPurchaseRefund);
+                decimal purchTax = SumTax(dtPurchase) + SumTax(dtPurchaseJournal) - SumTax(dtPurchaseRefund);
                 TotalRow("مجموع ضريبة المشتريات", purchBefore, purchTax);
 
                 row++; // spacer
@@ -371,11 +432,15 @@ sum(( tbl_FinancingDetails.TotalAmountWithInterest + tbl_FinancingDetails.DownPa
                 TableHeader();
 
                 WriteTaxLines(dtSales, "مبيعات اخرى");
-                //DataRow("", 0, 0.1m, 0);   // placeholder 10% row
-                //DataRow("", 0, 0.16m, 0);  // placeholder 16% row
 
-                decimal salesBefore = SumBefore(dtSales) - SumBefore(dtSalesRefund);
-                decimal salesTax = SumTax(dtSales) - SumTax(dtSalesRefund);
+                if (dtSalesJournal.Rows.Count > 0)
+                {
+                    MergeTitle("قيود ضريبة مبيعات (يومية)", colHeader);
+                    WriteTaxLines(dtSalesJournal, "قيد ضريبة مبيعات");
+                }
+
+                decimal salesBefore = SumBefore(dtSales) + SumBefore(dtSalesJournal) - SumBefore(dtSalesRefund);
+                decimal salesTax = SumTax(dtSales) + SumTax(dtSalesJournal) - SumTax(dtSalesRefund);
                 TotalRow("مجموع ضريبة المبيعات", salesBefore, salesTax);
 
                 row++; // spacer

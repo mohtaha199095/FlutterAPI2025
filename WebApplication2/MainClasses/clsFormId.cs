@@ -188,5 +188,13 @@ namespace WebApplication2.MainClasses
         BudgetOverrideLog = 180,
         BudgetSettings = 181,
         PaymentInstallmentDetailReport = 182,
+        PaymentTerminalMain = 183,
+        PaymentTerminalAdd = 184,
+        CashDrawerPaymentTerminal = 185,
+        PosInvoiceWipe = 186,
+        SalesByItemGroupReport = 187,
+        WarehouseTransferSummaryReport = 188,
+        RefundsReturnsReport = 189,
+        GrossMarginByItemReport = 190,
     }
 }

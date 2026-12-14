@@ -124,5 +124,60 @@
             Cancel = 3,
             Escalate = 4,
         }
+
+        public enum TerminalProvider : int
+        {
+            ApexNetwork = 1,
+        }
+
+        public enum TerminalConnectionMode : int
+        {
+            Web = 1,
+            Serial = 2,
+            Simulator = 99,
+        }
+
+        public enum CardTxnType : int
+        {
+            Sale = 1,
+            Refund = 2,
+            Void = 3,
+            Settlement = 4,
+            StatusQuery = 5,
+        }
+
+        public enum CardTxnStatus : int
+        {
+            Created = 1,
+            Sent = 2,
+            AwaitingCard = 3,
+            Approved = 4,
+            Declined = 5,
+            Failed = 6,
+            Unknown = 7,
+            Cancelled = 8,
+            LinkedToInvoice = 9,
+            Voided = 10,
+            Refunded = 11,
+        }
+
+        public enum PaymentIntegrationType : int
+        {
+            None = 0,
+            CardTerminal = 1,
+        }
+
+        /// <summary>Normalized card entry mode. Web and serial vendor codes differ and must be mapped per provider.</summary>
+        public enum CardEntryMode : int
+        {
+            Unknown = 0,
+            Manual = 1,
+            Swipe = 2,
+            Chip = 3,
+            Fallback = 4,
+            Contactless = 5,
+            Mobile = 6,
+            QR = 7,
+        }
     }
 }

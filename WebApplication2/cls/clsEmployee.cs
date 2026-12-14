@@ -123,6 +123,31 @@ WHERE CompanyId = @CompanyId
             }
         }
 
+        /// <summary>True when the employee has IsAdmin for this company.</summary>
+        public bool IsEmployeeAdmin(int userId, int companyId)
+        {
+            try
+            {
+                if (userId <= 0 || companyId <= 0) return false;
+                SqlParameter[] adminPrm =
+                {
+                    new SqlParameter("@ID", SqlDbType.Int) { Value = userId },
+                    new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId },
+                };
+                clsSQL clsSQL = new clsSQL();
+                object adminVal = clsSQL.ExecuteScalar(
+                    "SELECT TOP 1 ISNULL(IsAdmin,0) FROM tbl_employee WHERE ID=@ID AND (CompanyID=@CompanyID OR @CompanyID=0)",
+                    adminPrm,
+                    clsSQL.CreateDataBaseConnectionString(companyId),
+                    null);
+                return Simulate.Bool(adminVal);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public bool UpdateEmployeePassword(int employeeId, string newPassword, int companyId)
         {
             try

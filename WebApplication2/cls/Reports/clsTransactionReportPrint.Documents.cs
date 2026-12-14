@@ -535,7 +535,15 @@ namespace WebApplication2.cls.Reports
             report.SetParameterValue(
                 "report.InvoiceDate",
                 Simulate.StringToDate(row["InvoiceDate"]).ToString("yyyy-MM-dd"));
-            report.SetParameterValue("report.InvoiceNumber", Simulate.String(row["InvoiceNo"]));
+            // POS-day invoices carry the day's fixed POSDate in InvoiceDate, so the sale
+            // clock time comes from CreationDate (same as the invoice report).
+            object saleTime = row.Table.Columns.Contains("CreationDate") && row["CreationDate"] != DBNull.Value
+                ? row["CreationDate"]
+                : row["InvoiceDate"];
+            TrySetInvoiceParameter(report, "report.InvoiceTime",
+                Simulate.StringToDate(saleTime).ToString("HH:mm"));
+            report.SetParameterValue("report.InvoiceNumber",
+                FormatPosInvoiceNumber(Simulate.Integer32(row["InvoiceNo"])));
             report.SetParameterValue("report.InvoiceNumberRef", Simulate.String(row["RefNo"]));
             report.SetParameterValue("report.PaymentMethod", Simulate.String(row["PaymentMethodAName"]));
 
@@ -567,6 +575,18 @@ namespace WebApplication2.cls.Reports
             _reportsHelper.FastreportStanderdParameters(report, userId, companyId);
         }
 
+        /// POS invoice numbers are banded per cash drawer (drawerId * 1,000,000 + sequence).
+        /// Shows them as "drawer-sequence", matching the POS app's local receipt (PosInvoiceNumber.formatDisplay).
+        private static string FormatPosInvoiceNumber(int invoiceNo)
+        {
+            const int bandSize = 1000000;
+            int drawer = invoiceNo <= 0 ? 0 : invoiceNo / bandSize;
+            int sequence = invoiceNo <= 0 ? 0 : invoiceNo % bandSize;
+            if (drawer <= 0 || sequence <= 0)
+                return invoiceNo.ToString();
+            return $"{drawer}-{sequence}";
+        }
+
         /// Print-only packing / rounding row so any POS layout that lists InvoiceDetails shows تعبئة or خصم.
         private static void AppendPosRoundingPrintLines(dsInvoiceDetails ds, DataTable dtHeader)
         {
@@ -585,10 +605,10 @@ namespace WebApplication2.cls.Reports
             for (int i = 0; i < ds.InvoiceDetails.Rows.Count; i++)
                 lineSum += Simulate.decimal_(ds.InvoiceDetails.Rows[i]["TotalLine"]);
 
-            decimal adj = packing - discount;
-            if (Math.Abs(adj) < 0.005m)
-                adj = payable - lineSum;
-            if (Math.Abs(adj) < 0.005m)
+            // Payable minus printed lines is exact; stored packing/discount were DECIMAL(18,2) before 10.77
+            // and lost the third decimal (e.g. 0.855 -> 0.85 saved as 0.01 discount and printed 0.845).
+            decimal adj = ds.InvoiceDetails.Rows.Count > 0 ? payable - lineSum : packing - discount;
+            if (Math.Abs(adj) < 0.0005m)
                 return;
 
             bool isPacking = adj > 0;

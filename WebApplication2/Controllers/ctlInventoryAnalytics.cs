@@ -129,5 +129,62 @@ namespace WebApplication2.Controllers
             DataTable dt = analytics.SelectReorderReport(CompanyID, StoreID);
             return JsonConvert.SerializeObject(dt);
         }
+
+        [HttpGet]
+        [Route("GetSalesByItemOrGroup")]
+        public string GetSalesByItemOrGroup(int GroupByMode, int LayoutMode,
+            int BranchID, int StoreID, int CategoryID, Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID,
+            string Time1 = "", string Time2 = "")
+        {
+            clsInventoryAnalytics analytics = new clsInventoryAnalytics();
+            DataTable dt = analytics.SelectSalesByItemOrGroup(
+                GroupByMode, LayoutMode, BranchID, StoreID, CategoryID, ItemGuid,
+                InvoiceType, date1, date2, CompanyID, Time1, Time2);
+            return JsonConvert.SerializeObject(dt);
+        }
+
+        [HttpGet]
+        [Route("GetWarehouseTransferSummary")]
+        public string GetWarehouseTransferSummary(
+            int BranchID, int FromStoreID, int ToStoreID,
+            DateTime date1, DateTime date2, int CompanyID,
+            string Time1 = "", string Time2 = "")
+        {
+            clsInventoryAnalytics analytics = new clsInventoryAnalytics();
+            DataTable dt = analytics.SelectWarehouseTransferSummary(
+                BranchID, FromStoreID, ToStoreID, date1, date2, CompanyID, Time1, Time2);
+            return JsonConvert.SerializeObject(dt);
+        }
+
+        [HttpGet]
+        [Route("GetRefundsReturnsReport")]
+        public string GetRefundsReturnsReport(
+            int GroupByMode, int BranchID, int StoreID, int CashierID,
+            Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID,
+            string Time1 = "", string Time2 = "")
+        {
+            clsInventoryAnalytics analytics = new clsInventoryAnalytics();
+            DataTable dt = analytics.SelectRefundsReturnsReport(
+                GroupByMode, BranchID, StoreID, CashierID, ItemGuid,
+                InvoiceType, date1, date2, CompanyID, Time1, Time2);
+            return JsonConvert.SerializeObject(dt);
+        }
+
+        [HttpGet]
+        [Route("GetGrossMarginByItem")]
+        public string GetGrossMarginByItem(
+            int GroupByMode, int BranchID, int StoreID, int CategoryID,
+            Guid ItemGuid, int InvoiceType,
+            DateTime date1, DateTime date2, int CompanyID,
+            string Time1 = "", string Time2 = "")
+        {
+            clsInventoryAnalytics analytics = new clsInventoryAnalytics();
+            DataTable dt = analytics.SelectGrossMarginByItem(
+                GroupByMode, BranchID, StoreID, CategoryID, ItemGuid,
+                InvoiceType, date1, date2, CompanyID, Time1, Time2);
+            return JsonConvert.SerializeObject(dt);
+        }
     }
 }

@@ -12,6 +12,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
+using System.Linq;
 using System.Drawing.Drawing2D;
 using System.Net.NetworkInformation;
 using System.Security.Principal;
@@ -4856,6 +4857,138 @@ WHERE ua.PageID IN (54, 55, 59, 65)
                     InsertDataBaseVersion(Simulate.decimal_(10.71), CompanyId);
                 }
 
+                // 10.72 — Support tickets (main database)
+                if (versionNumber < Simulate.decimal_(10.72))
+                {
+                    clsSupportTicket.EnsureSchema();
+                    InsertDataBaseVersion(Simulate.decimal_(10.72), CompanyId);
+                }
+
+                // 10.73 — Card terminal integration (AddCardTerminalIntegration)
+                if (versionNumber < Simulate.decimal_(10.73))
+                {
+                    ApplyCardTerminalSchema(CompanyId);
+                    clsDataProtectionKeyRepository.EnsureSchema();
+                    InsertDataBaseVersion(Simulate.decimal_(10.73), CompanyId);
+                }
+
+                // 10.74 — Card terminal settings screens
+                if (versionNumber < Simulate.decimal_(10.74))
+                {
+                    clsForms forms1074 = new clsForms();
+                    const int settingsParent1074 = 52;
+                    forms1074.InsertFormIfNotExists(183, "PaymentTerminalMain", "شاشة أجهزة الدفع بالبطاقة", "Card Terminals Main",
+                        settingsParent1074, true, false, false, false, false, false, CompanyId);
+                    forms1074.InsertFormIfNotExists(184, "PaymentTerminalAdd", "إضافة جهاز دفع بالبطاقة", "Card Terminal Add",
+                        settingsParent1074, true, true, true, true, true, false, CompanyId);
+                    forms1074.InsertFormIfNotExists(185, "CashDrawerPaymentTerminal", "ربط الصناديق بأجهزة البطاقة", "Cash Drawer Card Terminals",
+                        settingsParent1074, true, false, true, true, true, false, CompanyId);
+
+                    // Copy each user's own rights from the closest existing screen (no one gains more than they had).
+                    ClsSQL.ExecuteNonQueryStatement(@"
+INSERT INTO tbl_UserAuthorization
+    (PageID, UserID, IsAccess, IsSearch, IsAdd, IsEdit, IsDelete, IsPrint, CompanyID, CreationUserId, CreationDate)
+SELECT
+    m.NewID,
+    ua.UserID,
+    1,
+    MAX(CAST(ISNULL(ua.IsSearch, 0) AS INT)),
+    MAX(CAST(ISNULL(ua.IsAdd, 0) AS INT)),
+    MAX(CAST(ISNULL(ua.IsEdit, 0) AS INT)),
+    MAX(CAST(ISNULL(ua.IsDelete, 0) AS INT)),
+    0,
+    ua.CompanyID,
+    1,
+    GETDATE()
+FROM (VALUES (183, 75), (184, 76), (185, 28)) AS m(NewID, SourceID)
+INNER JOIN tbl_UserAuthorization ua ON ua.PageID = m.SourceID AND ua.IsAccess = 1
+WHERE NOT EXISTS (
+      SELECT 1
+      FROM tbl_UserAuthorization x
+      WHERE x.UserID = ua.UserID
+        AND x.PageID = m.NewID
+        AND x.CompanyID = ua.CompanyID
+  )
+GROUP BY m.NewID, ua.UserID, ua.CompanyID;
+", ClsSQL.CreateDataBaseConnectionString(CompanyId), null);
+
+                    InsertDataBaseVersion(Simulate.decimal_(10.74), CompanyId);
+                }
+
+                // 10.75 — Card payment engine (recovery, review, orphan, amount mismatch)
+                if (versionNumber < Simulate.decimal_(10.75))
+                {
+                    ApplyCardPaymentEngineSchema(CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.75), CompanyId);
+                }
+
+                // 10.76 — A cash drawer payment method can use more than one card terminal
+                if (versionNumber < Simulate.decimal_(10.76))
+                {
+                    ApplyCardTerminalMultiLinkSchema(CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.76), CompanyId);
+                }
+
+                // 10.77 — POS packing / rounding columns need 3 decimals (were DECIMAL(18,2))
+                if (versionNumber < Simulate.decimal_(10.77))
+                {
+                    ApplyPosRoundingPrecisionFix(CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.77), CompanyId);
+                }
+
+                // 10.78 — Saved custom POS invoice layouts: add the InvoiceTime parameter
+                if (versionNumber < Simulate.decimal_(10.78))
+                {
+                    ApplyPosInvoiceLayoutNumberTime(CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.78), CompanyId);
+                }
+
+                // 10.79 — Undo the invoice number / time row 10.78 used to insert into saved POS
+                // layouts; InvoiceTime stays available as a parameter for the designer.
+                if (versionNumber < Simulate.decimal_(10.79))
+                {
+                    ApplyPosInvoiceLayoutNumberTime(CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.79), CompanyId);
+                }
+
+                // 10.80 — Admin-only POS invoice wipe by date range screen
+                if (versionNumber < Simulate.decimal_(10.80))
+                {
+                    clsForms forms1080 = new clsForms();
+                    const int posParent1080 = 17; // PosFirstPage
+                    forms1080.InsertFormIfNotExists(186, "PosInvoiceWipe", "إغلاق فترة التجربة", "Close Test Period",
+                        posParent1080, true, false, false, false, true, false, CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.80), CompanyId);
+                }
+
+                // 10.81 — Warehouse Sales by Item / Group report
+                if (versionNumber < Simulate.decimal_(10.81))
+                {
+                    clsForms forms1081 = new clsForms();
+                    const int inventoryReportsParent = 17;
+                    forms1081.InsertFormIfNotExists(187, "SalesByItemGroupReport",
+                        "تقرير المبيعات بالصنف / المجموعة", "Sales by Item / Group Report",
+                        inventoryReportsParent, true, true, false, false, false, true, CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.81), CompanyId);
+                }
+
+                // 10.82 — Warehouse transfer, refunds/returns, gross margin reports
+                if (versionNumber < Simulate.decimal_(10.82))
+                {
+                    clsForms forms1082 = new clsForms();
+                    const int inventoryReportsParent1082 = 17;
+                    forms1082.InsertFormIfNotExists(188, "WarehouseTransferSummaryReport",
+                        "تقرير ملخص تحويلات المستودع", "Warehouse Transfer Summary Report",
+                        inventoryReportsParent1082, true, true, false, false, false, true, CompanyId);
+                    forms1082.InsertFormIfNotExists(189, "RefundsReturnsReport",
+                        "تقرير المرتجعات / الاسترداد", "Refunds / Returns Report",
+                        inventoryReportsParent1082, true, true, false, false, false, true, CompanyId);
+                    forms1082.InsertFormIfNotExists(190, "GrossMarginByItemReport",
+                        "تقرير هامش الربح بالصنف", "Gross Margin by Item Report",
+                        inventoryReportsParent1082, true, true, false, false, false, true, CompanyId);
+                    InsertDataBaseVersion(Simulate.decimal_(10.82), CompanyId);
+                }
+
             }
 
             catch (Exception ex)
@@ -7327,6 +7460,514 @@ WHERE p.CompanyID = @CompanyID
           ON m.PolicyLevelID = l.ID AND m.CompanyID = l.CompanyID
       WHERE l.PolicyID = p.ID AND l.CompanyID = p.CompanyID
   );", con, new SqlParameter[] { new SqlParameter("@CompanyID", SqlDbType.Int) { Value = companyId } });
+        }
+
+        /// <summary>
+        /// 10.73 — Card terminal (Visa/POS) integration. Idempotent; all new DateTime columns hold UTC.
+        /// </summary>
+        /// Widens PackingAmount / RoundingDiscount to 3 decimals and re-derives them from
+        /// TotalInvoice - SUM(TotalLine) for invoices saved while the third decimal was being dropped.
+        void ApplyPosRoundingPrecisionFix(int companyId)
+        {
+            clsSQL sql = new clsSQL();
+            string con = sql.CreateDataBaseConnectionString(companyId);
+
+            sql.ExecuteNonQueryStatement(@"
+IF COL_LENGTH(N'dbo.tbl_InvoiceHeader', N'PackingAmount') IS NOT NULL
+    ALTER TABLE dbo.tbl_InvoiceHeader ALTER COLUMN [PackingAmount] DECIMAL(18,3) NULL;
+IF COL_LENGTH(N'dbo.tbl_InvoiceHeader', N'RoundingDiscount') IS NOT NULL
+    ALTER TABLE dbo.tbl_InvoiceHeader ALTER COLUMN [RoundingDiscount] DECIMAL(18,3) NULL;
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF COL_LENGTH(N'dbo.tbl_InvoiceHeader', N'PackingAmount') IS NOT NULL
+   AND COL_LENGTH(N'dbo.tbl_InvoiceHeader', N'RoundingDiscount') IS NOT NULL
+EXEC(N'
+;WITH x AS (
+    SELECT h.PackingAmount, h.RoundingDiscount,
+           h.TotalInvoice - d.Lines AS Diff
+    FROM dbo.tbl_InvoiceHeader h
+    CROSS APPLY (SELECT SUM(TotalLine) AS Lines FROM dbo.tbl_InvoiceDetails dt WHERE dt.HeaderGuid = h.Guid) d
+    WHERE d.Lines IS NOT NULL
+)
+UPDATE x SET
+    PackingAmount    = CASE WHEN Diff > 0 THEN Diff ELSE 0 END,
+    RoundingDiscount = CASE WHEN Diff < 0 THEN -Diff ELSE 0 END
+WHERE ABS(Diff) < 0.05
+  AND Diff <> ISNULL(PackingAmount, 0) - ISNULL(RoundingDiscount, 0);
+');
+", con, null);
+        }
+
+        /// Saved rptInvoicePOS layouts (tbl_TransactionReport.ReportFrxXml): make [report.InvoiceTime]
+        /// available as a parameter so users can place it in the designer themselves, and take out the
+        /// invoice number / time row an earlier version of this step inserted into their layouts.
+        void ApplyPosInvoiceLayoutNumberTime(int companyId)
+        {
+            clsSQL sql = new clsSQL();
+            string con = sql.CreateDataBaseConnectionString(companyId);
+
+            DataTable dt = sql.ExecuteQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_TransactionReport', N'U') IS NOT NULL
+    SELECT ID, ReportFrxXml FROM dbo.tbl_TransactionReport
+    WHERE FastReportFileName = N'rptInvoicePOS' AND ReportFrxXml IS NOT NULL AND LEN(ReportFrxXml) > 0
+ELSE
+    SELECT CAST(NULL AS INT) AS ID, CAST(NULL AS NVARCHAR(MAX)) AS ReportFrxXml WHERE 1 = 0", con);
+            if (dt == null)
+                return;
+
+            foreach (DataRow row in dt.Rows)
+            {
+                string xml = Simulate.String(row["ReportFrxXml"]);
+                string patched = PatchPosInvoiceTimeParameter(xml);
+                if (patched == null || patched == xml)
+                    continue;
+
+                sql.ExecuteNonQueryStatement(
+                    "UPDATE dbo.tbl_TransactionReport SET ReportFrxXml = @Xml, ModificationDate = GETDATE() WHERE ID = @ID",
+                    con,
+                    new[]
+                    {
+                        new SqlParameter("@Xml", SqlDbType.NVarChar, -1) { Value = patched },
+                        new SqlParameter("@ID", SqlDbType.Int) { Value = Simulate.Integer32(row["ID"]) },
+                    });
+            }
+        }
+
+        static readonly string[] PosInvoiceInsertedCells =
+        {
+            "TxtInvoiceTimeLabel", "TxtInvoiceTimeValue", "TxtInvoiceNoLabel", "TxtInvoiceNoValue",
+        };
+
+        /// Adds the report.InvoiceTime parameter when missing and removes the invoice number / time
+        /// cells the old 10.78 step appended to the title band (bands below move back up).
+        /// Only cells in that step's XmlWriter output (`" />`) are removed; cells a user placed in
+        /// FastReport Designer (saved as `"/>`) are kept. Returns the input unchanged when nothing to do.
+        internal static string PatchPosInvoiceTimeParameter(string frxXml)
+        {
+            if (string.IsNullOrWhiteSpace(frxXml))
+                return frxXml;
+
+            var inserted = PosInvoiceInsertedCells
+                .Where(n => System.Text.RegularExpressions.Regex.IsMatch(
+                    frxXml, "<TextObject Name=\"" + n + "\"[^>]*\" />"))
+                .ToList();
+            bool hasTimeParam = System.Text.RegularExpressions.Regex.IsMatch(
+                frxXml, "<Parameter Name=\"InvoiceTime\"");
+            if (inserted.Count == 0 && hasTimeParam)
+                return frxXml;
+
+            System.Xml.Linq.XDocument doc;
+            try { doc = System.Xml.Linq.XDocument.Parse(frxXml); }
+            catch { return frxXml; }
+
+            var reportParam = doc.Root?.Element("Dictionary")?.Elements("Parameter")
+                .FirstOrDefault(p => (string)p.Attribute("Name") == "report");
+            if (reportParam == null)
+                return frxXml;
+
+            if (!hasTimeParam)
+                reportParam.Add(new System.Xml.Linq.XElement("Parameter",
+                    new System.Xml.Linq.XAttribute("Name", "InvoiceTime"),
+                    new System.Xml.Linq.XAttribute("DataType", "System.String")));
+
+            var title = doc.Root?.Element("ReportPage")?.Element("ReportTitleBand");
+            if (title != null && inserted.Count > 0)
+            {
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                decimal ParseNum(System.Xml.Linq.XElement e, string attr) =>
+                    decimal.TryParse((string)e.Attribute(attr), System.Globalization.NumberStyles.Float, ci, out var v) ? v : 0m;
+                string Fmt(decimal v) => Math.Round(v, 2).ToString(ci);
+
+                const decimal rowHeight = 18.9m;
+                var cells = title.Elements("TextObject")
+                    .Where(e => inserted.Contains((string)e.Attribute("Name")))
+                    .ToList();
+
+                // The old step put its row at the very bottom of the title band.
+                decimal height = ParseNum(title, "Height");
+                bool wasAppendedRow = cells.Count > 0 &&
+                    cells.All(c => ParseNum(c, "Top") == height - rowHeight);
+                if (wasAppendedRow)
+                {
+                    foreach (var c in cells)
+                        c.Remove();
+
+                    bool rowNowEmpty = !title.Elements().Any(e =>
+                        ParseNum(e, "Top") + ParseNum(e, "Height") > height - rowHeight);
+                    if (rowNowEmpty)
+                    {
+                        title.SetAttributeValue("Height", Fmt(height - rowHeight));
+                        foreach (var band in title.ElementsAfterSelf())
+                        {
+                            if (band.Attribute("Top") != null)
+                                band.SetAttributeValue("Top", Fmt(ParseNum(band, "Top") - rowHeight));
+                        }
+                    }
+                }
+            }
+
+            var settings = new System.Xml.XmlWriterSettings
+            {
+                Indent = true,
+                IndentChars = "  ",
+                Encoding = new System.Text.UTF8Encoding(false),
+            };
+            using (var ms = new System.IO.MemoryStream())
+            {
+                using (var writer = System.Xml.XmlWriter.Create(ms, settings))
+                    doc.Save(writer);
+                // FastReport's parser needs `"/>` and decimal char refs; also keeps the
+                // `" />` marker above from matching layouts this step already cleaned.
+                return clsTransactionReportPrint.NormalizeFrxCharRefs(
+                    new System.Text.UTF8Encoding(false).GetString(ms.ToArray()).Replace("\" />", "\"/>"));
+            }
+        }
+
+        void ApplyCardTerminalMultiLinkSchema(int companyId)
+        {
+            clsSQL sql = new clsSQL();
+            string con = sql.CreateDataBaseConnectionString(companyId);
+
+            sql.ExecuteNonQueryStatement(@"
+IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_CashDrawerPaymentTerminal_Active' AND object_id = OBJECT_ID(N'dbo.tbl_CashDrawerPaymentTerminal'))
+    DROP INDEX [UX_tbl_CashDrawerPaymentTerminal_Active] ON dbo.tbl_CashDrawerPaymentTerminal;
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_CashDrawerPaymentTerminal_ActiveTerminal' AND object_id = OBJECT_ID(N'dbo.tbl_CashDrawerPaymentTerminal'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_CashDrawerPaymentTerminal_ActiveTerminal]
+    ON dbo.tbl_CashDrawerPaymentTerminal ([CashDrawerID], [PaymentMethodID], [PaymentTerminalGuid])
+    WHERE [IsActive] = 1;
+", con, null);
+        }
+
+        void ApplyCardPaymentEngineSchema(int companyId)
+        {
+            clsSQL sql = new clsSQL();
+            string con = sql.CreateDataBaseConnectionString(companyId);
+
+            sql.ExecuteNonQueryStatement(@"
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'AmountMismatch') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction
+    ADD [AmountMismatch] BIT NOT NULL CONSTRAINT [DF_tbl_CardPaymentTransaction_AmountMismatch] DEFAULT (0);
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'RecoveryAttempts') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction
+    ADD [RecoveryAttempts] INT NOT NULL CONSTRAINT [DF_tbl_CardPaymentTransaction_RecoveryAttempts] DEFAULT (0);
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'LastRecoveryAt') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [LastRecoveryAt] DATETIME2(3) NULL;
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'LastTerminalMessage') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [LastTerminalMessage] NVARCHAR(200) NULL;
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'OrphanFlaggedAt') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [OrphanFlaggedAt] DATETIME2(3) NULL;
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'ReviewedByUserID') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [ReviewedByUserID] INT NULL;
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'ReviewedAt') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [ReviewedAt] DATETIME2(3) NULL;
+
+IF COL_LENGTH(N'dbo.tbl_CardPaymentTransaction', N'ReviewNote') IS NULL
+    ALTER TABLE dbo.tbl_CardPaymentTransaction ADD [ReviewNote] NVARCHAR(500) NULL;
+", con, null);
+
+            if (companyId > 0)
+            {
+                object terminals = sql.ExecuteScalar("SELECT COUNT(*) FROM dbo.tbl_PaymentTerminal", con, null);
+                if (Simulate.Integer32(terminals) > 0)
+                    clsCardTerminalCompany.Register(companyId);
+            }
+        }
+
+        void ApplyCardTerminalSchema(int companyId)
+        {
+            clsSQL sql = new clsSQL();
+            string con = sql.CreateDataBaseConnectionString(companyId);
+
+            sql.ExecuteNonQueryStatement(@"
+IF COL_LENGTH(N'dbo.tbl_PaymentMethod', N'IntegrationType') IS NULL
+    ALTER TABLE dbo.tbl_PaymentMethod
+    ADD [IntegrationType] INT NOT NULL CONSTRAINT [DF_tbl_PaymentMethod_IntegrationType] DEFAULT (0);
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_PosAgent', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.tbl_PosAgent (
+        [Guid]               UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_tbl_PosAgent_Guid] DEFAULT (NEWID()),
+        [Name]               NVARCHAR(100)    NOT NULL,
+        [MachineName]        NVARCHAR(200)    NULL,
+        [DeviceGuid]         UNIQUEIDENTIFIER NULL,
+        [ApiKeyHash]         NVARCHAR(200)    NULL,
+        [LastSeenAt]         DATETIME2(3)     NULL,
+        [AgentVersion]       NVARCHAR(50)     NULL,
+        [IsOnline]           AS (CASE WHEN [LastSeenAt] >= DATEADD(SECOND, -60, SYSUTCDATETIME()) THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END),
+        [IsActive]           BIT              NOT NULL CONSTRAINT [DF_tbl_PosAgent_IsActive] DEFAULT (1),
+        [CompanyID]          INT              NOT NULL,
+        [CreationUserID]     INT              NOT NULL,
+        [CreationDate]       DATETIME2(3)     NOT NULL CONSTRAINT [DF_tbl_PosAgent_CreationDate] DEFAULT (SYSUTCDATETIME()),
+        [ModificationUserID] INT              NULL,
+        [ModificationDate]   DATETIME2(3)     NULL,
+        CONSTRAINT [PK_tbl_PosAgent] PRIMARY KEY CLUSTERED ([Guid])
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_PosAgent_DeviceGuid' AND object_id = OBJECT_ID(N'dbo.tbl_PosAgent'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_PosAgent_DeviceGuid]
+    ON dbo.tbl_PosAgent ([CompanyID], [DeviceGuid])
+    WHERE [DeviceGuid] IS NOT NULL;
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_PaymentTerminal', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.tbl_PaymentTerminal (
+        [Guid]                       UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_Guid] DEFAULT (NEWID()),
+        [Code]                       NVARCHAR(30)     NOT NULL,
+        [AName]                      NVARCHAR(100)    NOT NULL,
+        [EName]                      NVARCHAR(100)    NULL,
+        [Provider]                   INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_Provider] DEFAULT (1),
+        [ConnectionMode]             INT              NOT NULL,
+        [BranchID]                   INT              NOT NULL,
+        [BankID]                     INT              NULL,
+        [Tid]                        NVARCHAR(8)      NOT NULL,
+        [Mid]                        NVARCHAR(15)     NULL,
+        [MerchantSecureKeyEncrypted] NVARCHAR(MAX)    NULL,
+        [CurrencyNumericCode]        NVARCHAR(3)      NOT NULL,
+        [CurrencyDecimals]           TINYINT          NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_CurrencyDecimals] DEFAULT (2),
+        [SoapEndpointUrl]            NVARCHAR(500)    NULL,
+        [PosAgentGuid]               UNIQUEIDENTIFIER NULL,
+        [ComPortName]                NVARCHAR(20)     NULL,
+        [BaudRate]                   INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_BaudRate] DEFAULT (115200),
+        [DataBits]                   INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_DataBits] DEFAULT (8),
+        [Parity]                     INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_Parity] DEFAULT (0),
+        [StopBits]                   INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_StopBits] DEFAULT (1),
+        [AckTimeoutSec]              INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_AckTimeoutSec] DEFAULT (5),
+        [ResponseTimeoutSec]         INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_ResponseTimeoutSec] DEFAULT (60),
+        [RetryCount]                 INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_RetryCount] DEFAULT (3),
+        [PrintPosReceipt]            TINYINT          NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_PrintPosReceipt] DEFAULT (0),
+        [ReceiptNoteMode]            TINYINT          NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_ReceiptNoteMode] DEFAULT (0),
+        [PrinterWidth]               INT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_PrinterWidth] DEFAULT (40),
+        [SendMirrorMessages]         BIT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_SendMirrorMessages] DEFAULT (1),
+        [IsActive]                   BIT              NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_IsActive] DEFAULT (1),
+        [LastHealthStatus]           NVARCHAR(200)    NULL,
+        [LastHealthCheckAt]          DATETIME2(3)     NULL,
+        [CompanyID]                  INT              NOT NULL,
+        [CreationUserID]             INT              NOT NULL,
+        [CreationDate]               DATETIME2(3)     NOT NULL CONSTRAINT [DF_tbl_PaymentTerminal_CreationDate] DEFAULT (SYSUTCDATETIME()),
+        [ModificationUserID]         INT              NULL,
+        [ModificationDate]           DATETIME2(3)     NULL,
+        [RowVersion]                 ROWVERSION       NOT NULL,
+        CONSTRAINT [PK_tbl_PaymentTerminal] PRIMARY KEY CLUSTERED ([Guid])
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_PaymentTerminal_Code' AND object_id = OBJECT_ID(N'dbo.tbl_PaymentTerminal'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_PaymentTerminal_Code]
+    ON dbo.tbl_PaymentTerminal ([CompanyID], [Code]);
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_CashDrawerPaymentTerminal', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.tbl_CashDrawerPaymentTerminal (
+        [Guid]                UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_tbl_CashDrawerPaymentTerminal_Guid] DEFAULT (NEWID()),
+        [CashDrawerID]        INT              NOT NULL,
+        [PaymentMethodID]     INT              NOT NULL,
+        [PaymentTerminalGuid] UNIQUEIDENTIFIER NOT NULL,
+        [IsActive]            BIT              NOT NULL CONSTRAINT [DF_tbl_CashDrawerPaymentTerminal_IsActive] DEFAULT (1),
+        [CompanyID]           INT              NOT NULL,
+        [CreationUserID]      INT              NOT NULL,
+        [CreationDate]        DATETIME2(3)     NOT NULL CONSTRAINT [DF_tbl_CashDrawerPaymentTerminal_CreationDate] DEFAULT (SYSUTCDATETIME()),
+        [ModificationUserID]  INT              NULL,
+        [ModificationDate]    DATETIME2(3)     NULL,
+        CONSTRAINT [PK_tbl_CashDrawerPaymentTerminal] PRIMARY KEY CLUSTERED ([Guid])
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_CashDrawerPaymentTerminal_Active' AND object_id = OBJECT_ID(N'dbo.tbl_CashDrawerPaymentTerminal'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_CashDrawerPaymentTerminal_Active]
+    ON dbo.tbl_CashDrawerPaymentTerminal ([CashDrawerID], [PaymentMethodID])
+    WHERE [IsActive] = 1;
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_tbl_CashDrawerPaymentTerminal_Terminal' AND object_id = OBJECT_ID(N'dbo.tbl_CashDrawerPaymentTerminal'))
+    CREATE NONCLUSTERED INDEX [IX_tbl_CashDrawerPaymentTerminal_Terminal]
+    ON dbo.tbl_CashDrawerPaymentTerminal ([PaymentTerminalGuid]);
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_CardPaymentTransaction', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.tbl_CardPaymentTransaction (
+        [Guid]                    UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_tbl_CardPaymentTransaction_Guid] DEFAULT (NEWID()),
+        [IdempotencyKey]          NVARCHAR(64)     NOT NULL,
+        [EcrReference]            NVARCHAR(30)     NOT NULL,
+        [TxnType]                 INT              NOT NULL,
+        [Status]                  INT              NOT NULL,
+        [PaymentTerminalGuid]     UNIQUEIDENTIFIER NOT NULL,
+        [CashDrawerID]            INT              NULL,
+        [POSSessionGuid]          UNIQUEIDENTIFIER NULL,
+        [UserID]                  INT              NOT NULL,
+        [BranchID]                INT              NOT NULL,
+        [PaymentMethodID]         INT              NULL,
+        [InvoiceGuid]             UNIQUEIDENTIFIER NULL,
+        [DraftReference]          NVARCHAR(50)     NULL,
+        [OriginalTransactionGuid] UNIQUEIDENTIFIER NULL,
+        [RequestedAmount]         DECIMAL(18,3)    NOT NULL,
+        [ApprovedAmount]          DECIMAL(18,3)    NULL,
+        [CurrencyCode]            NVARCHAR(3)      NOT NULL,
+        [ResponseCode]            NVARCHAR(10)     NULL,
+        [ResponseText]            NVARCHAR(500)    NULL,
+        [Rrn]                     NVARCHAR(20)     NULL,
+        [AuthCode]                NVARCHAR(12)     NULL,
+        [PosInvoiceNumber]        NVARCHAR(30)     NULL,
+        [BatchNumber]             NVARCHAR(20)     NULL,
+        [Stan]                    NVARCHAR(12)     NULL,
+        [MaskedPan]               NVARCHAR(19)     NULL,
+        [CardScheme]              NVARCHAR(50)     NULL,
+        [IssuerName]              NVARCHAR(100)    NULL,
+        [CardType]                NVARCHAR(10)     NULL,
+        [EntryMode]               INT              NULL,
+        [CvmMethod]               INT              NULL,
+        [IsDcc]                   BIT              NOT NULL CONSTRAINT [DF_tbl_CardPaymentTransaction_IsDcc] DEFAULT (0),
+        [DccJson]                 NVARCHAR(MAX)    NULL,
+        [EmvAid]                  NVARCHAR(32)     NULL,
+        [EmvAppName]              NVARCHAR(50)     NULL,
+        [EmvTvr]                  NVARCHAR(10)     NULL,
+        [ReceiptText]             NVARCHAR(MAX)    NULL,
+        [RawRequestMasked]        NVARCHAR(MAX)    NULL,
+        [RawResponseMasked]       NVARCHAR(MAX)    NULL,
+        [ErrorMessage]            NVARCHAR(1000)   NULL,
+        [CompanyID]               INT              NOT NULL,
+        [CreationDate]            DATETIME2(3)     NOT NULL CONSTRAINT [DF_tbl_CardPaymentTransaction_CreationDate] DEFAULT (SYSUTCDATETIME()),
+        [SentAt]                  DATETIME2(3)     NULL,
+        [CompletedAt]             DATETIME2(3)     NULL,
+        [RowVersion]              ROWVERSION       NOT NULL,
+        CONSTRAINT [PK_tbl_CardPaymentTransaction] PRIMARY KEY CLUSTERED ([Guid])
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_CardPaymentTransaction_IdempotencyKey' AND object_id = OBJECT_ID(N'dbo.tbl_CardPaymentTransaction'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_CardPaymentTransaction_IdempotencyKey]
+    ON dbo.tbl_CardPaymentTransaction ([IdempotencyKey]);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_tbl_CardPaymentTransaction_EcrReference' AND object_id = OBJECT_ID(N'dbo.tbl_CardPaymentTransaction'))
+    CREATE UNIQUE NONCLUSTERED INDEX [UX_tbl_CardPaymentTransaction_EcrReference]
+    ON dbo.tbl_CardPaymentTransaction ([EcrReference]);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_tbl_CardPaymentTransaction_Terminal_Status' AND object_id = OBJECT_ID(N'dbo.tbl_CardPaymentTransaction'))
+    CREATE NONCLUSTERED INDEX [IX_tbl_CardPaymentTransaction_Terminal_Status]
+    ON dbo.tbl_CardPaymentTransaction ([PaymentTerminalGuid], [Status]);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_tbl_CardPaymentTransaction_CashDrawer_Status' AND object_id = OBJECT_ID(N'dbo.tbl_CardPaymentTransaction'))
+    CREATE NONCLUSTERED INDEX [IX_tbl_CardPaymentTransaction_CashDrawer_Status]
+    ON dbo.tbl_CardPaymentTransaction ([CashDrawerID], [Status]);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_tbl_CardPaymentTransaction_Invoice' AND object_id = OBJECT_ID(N'dbo.tbl_CardPaymentTransaction'))
+    CREATE NONCLUSTERED INDEX [IX_tbl_CardPaymentTransaction_Invoice]
+    ON dbo.tbl_CardPaymentTransaction ([InvoiceGuid]);
+", con, null);
+
+            sql.ExecuteNonQueryStatement(@"
+IF OBJECT_ID(N'dbo.tbl_TerminalSettlement', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.tbl_TerminalSettlement (
+        [Guid]                UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_tbl_TerminalSettlement_Guid] DEFAULT (NEWID()),
+        [PaymentTerminalGuid] UNIQUEIDENTIFIER NOT NULL,
+        [POSSessionGuid]      UNIQUEIDENTIFIER NULL,
+        [UserID]              INT              NOT NULL,
+        [EcrReference]        NVARCHAR(30)     NOT NULL,
+        [Status]              INT              NOT NULL,
+        [ResponseCode]        NVARCHAR(10)     NULL,
+        [ResponseText]        NVARCHAR(500)    NULL,
+        [BatchNumber]         NVARCHAR(20)     NULL,
+        [RawResponseMasked]   NVARCHAR(MAX)    NULL,
+        [CompanyID]           INT              NOT NULL,
+        [CreationDate]        DATETIME2(3)     NOT NULL CONSTRAINT [DF_tbl_TerminalSettlement_CreationDate] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_tbl_TerminalSettlement] PRIMARY KEY CLUSTERED ([Guid])
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_tbl_TerminalSettlement_Terminal' AND object_id = OBJECT_ID(N'dbo.tbl_TerminalSettlement'))
+    CREATE NONCLUSTERED INDEX [IX_tbl_TerminalSettlement_Terminal]
+    ON dbo.tbl_TerminalSettlement ([PaymentTerminalGuid], [CreationDate] DESC);
+", con, null);
+
+            AddForeignKey(con, "tbl_PaymentTerminal", "BranchID", "tbl_Branch", "ID");
+            AddForeignKey(con, "tbl_PaymentTerminal", "BankID", "tbl_Banks", "ID");
+            AddForeignKey(con, "tbl_PaymentTerminal", "PosAgentGuid", "tbl_PosAgent", "Guid");
+
+            AddForeignKey(con, "tbl_CashDrawerPaymentTerminal", "CashDrawerID", "tbl_CashDrawer", "ID");
+            AddForeignKey(con, "tbl_CashDrawerPaymentTerminal", "PaymentMethodID", "tbl_PaymentMethod", "ID");
+            AddForeignKey(con, "tbl_CashDrawerPaymentTerminal", "PaymentTerminalGuid", "tbl_PaymentTerminal", "Guid");
+
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "PaymentTerminalGuid", "tbl_PaymentTerminal", "Guid");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "CashDrawerID", "tbl_CashDrawer", "ID");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "POSSessionGuid", "tbl_POSSessions", "Guid");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "UserID", "tbl_employee", "ID");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "BranchID", "tbl_Branch", "ID");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "PaymentMethodID", "tbl_PaymentMethod", "ID");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "InvoiceGuid", "tbl_InvoiceHeader", "Guid");
+            AddForeignKey(con, "tbl_CardPaymentTransaction", "OriginalTransactionGuid", "tbl_CardPaymentTransaction", "Guid");
+
+            AddForeignKey(con, "tbl_TerminalSettlement", "PaymentTerminalGuid", "tbl_PaymentTerminal", "Guid");
+            AddForeignKey(con, "tbl_TerminalSettlement", "POSSessionGuid", "tbl_POSSessions", "Guid");
+            AddForeignKey(con, "tbl_TerminalSettlement", "UserID", "tbl_employee", "ID");
+        }
+
+        /// <summary>
+        /// Adds FK_{table}_{column} (ON DELETE/UPDATE NO ACTION) if missing. Skipped when the referenced column
+        /// is not a single-column primary/unique key, so a legacy company database cannot block the upgrade.
+        /// </summary>
+        bool AddForeignKey(string con, string tableName, string columnName, string refTableName, string refColumnName)
+        {
+            clsSQL sql = new clsSQL();
+            string fkName = $"FK_{tableName}_{columnName}";
+            SqlParameter[] prm =
+            {
+                new SqlParameter("@FkName", SqlDbType.NVarChar, 128) { Value = fkName },
+                new SqlParameter("@Table", SqlDbType.NVarChar, 128) { Value = tableName },
+                new SqlParameter("@Column", SqlDbType.NVarChar, 128) { Value = columnName },
+                new SqlParameter("@RefTable", SqlDbType.NVarChar, 128) { Value = refTableName },
+                new SqlParameter("@RefColumn", SqlDbType.NVarChar, 128) { Value = refColumnName },
+            };
+
+            object result = sql.ExecuteScalar(@"
+IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = @FkName AND parent_object_id = OBJECT_ID(@Table))
+BEGIN
+    SELECT 1;
+    RETURN;
+END
+
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes i
+    INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+    INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+    WHERE i.object_id = OBJECT_ID(@RefTable)
+      AND (i.is_primary_key = 1 OR i.is_unique_constraint = 1)
+      AND c.name = @RefColumn
+      AND (SELECT COUNT(*) FROM sys.index_columns x WHERE x.object_id = i.object_id AND x.index_id = i.index_id) = 1
+)
+BEGIN
+    SELECT 0;
+    RETURN;
+END
+
+DECLARE @sql NVARCHAR(MAX) =
+    N'ALTER TABLE ' + QUOTENAME(@Table) + N' WITH CHECK ADD CONSTRAINT ' + QUOTENAME(@FkName) +
+    N' FOREIGN KEY (' + QUOTENAME(@Column) + N') REFERENCES ' + QUOTENAME(@RefTable) + N' (' + QUOTENAME(@RefColumn) + N')' +
+    N' ON DELETE NO ACTION ON UPDATE NO ACTION';
+EXEC sp_executesql @sql;
+SELECT 1;
+", prm, con, null);
+
+            bool added = Simulate.Integer32(result) == 1;
+            if (!added)
+                Console.WriteLine($"ApplyCardTerminalSchema: skipped {fkName} — {refTableName}.{refColumnName} is not a primary/unique key.");
+            return added;
         }
 
         void ApplyMainDatabaseDesktopUpdateSchema()

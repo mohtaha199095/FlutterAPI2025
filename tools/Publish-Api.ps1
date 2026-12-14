@@ -15,7 +15,7 @@ if (-not (Test-Path -LiteralPath $proj)) {
 
 # Preserve server-oriented files that publish may wipe/overwrite
 $preserve = @{}
-foreach ($name in @("web.config", "DEPLOY-API.txt", "FIX-500.txt", "SqlCon.txt", "SqlCon.txt.LOCAL-DEV-DO-NOT-USE")) {
+foreach ($name in @("web.config", "DEPLOY-API.txt", "FIX-500.txt", "SqlCon.txt", "SqlCon.txt.LOCAL-DEV-DO-NOT-USE", "AiChatKey.txt", "SecretsKey.txt")) {
     $p = Join-Path $dest $name
     if (Test-Path -LiteralPath $p) {
         $preserve[$name] = Get-Content -LiteralPath $p -Raw
@@ -33,9 +33,20 @@ robocopy $stage $dest /E /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }
 
 # Restore production web.config + notes (dotnet publish generates a generic web.config)
-foreach ($name in @("web.config", "FIX-500.txt", "SqlCon.txt", "SqlCon.txt.LOCAL-DEV-DO-NOT-USE")) {
+foreach ($name in @("web.config", "FIX-500.txt", "SqlCon.txt", "SqlCon.txt.LOCAL-DEV-DO-NOT-USE", "AiChatKey.txt", "SecretsKey.txt")) {
     if ($preserve.ContainsKey($name)) {
         Set-Content -LiteralPath (Join-Path $dest $name) -Value $preserve[$name] -Encoding UTF8 -NoNewline
+    }
+}
+
+# appsettings.json carries ENC:v1: values encrypted with the dev key; the server needs the same key file.
+$devKey = Join-Path $apiRoot "WebApplication2\SecretsKey.txt"
+$destKey = Join-Path $dest "SecretsKey.txt"
+if (-not (Test-Path -LiteralPath $destKey)) {
+    if (Test-Path -LiteralPath $devKey) {
+        Copy-Item -LiteralPath $devKey -Destination $destKey
+    } else {
+        Write-Warning "SecretsKey.txt missing - encrypted appsettings values will be blank on the server."
     }
 }
 
@@ -79,7 +90,9 @@ Output: publish\api
 Deploy to api.mtsofts.com (IIS / Kestrel host):
 1. Stop the site / app pool (or stop the running service).
 2. Copy ALL contents of this folder over the API document root / publish folder.
-3. Keep server-specific secrets (SqlCon.txt, appsettings production passwords) if your server already has them — do not overwrite production secrets with local Dev passwords unless intended.
+3. Keep server-specific secrets (SqlCon.txt, AiChatKey.txt, appsettings production passwords) if your server already has them — do not overwrite production secrets with local Dev passwords unless intended.
+   Smart chat AI mode: put the OpenAI API key on the first line of AiChatKey.txt in the API root (no file = basic mode).
+   SecretsKey.txt decrypts the ENC:v1: passwords in appsettings.json - it must be in the API root, or SMTP / admin login stop working.
 4. Restart the site / app pool.
 5. Verify: https://api.mtsofts.com/api/ctlDesktopUpdate/SelectReleases
    (should not be 404; may be 401 without admin token)
@@ -96,11 +109,16 @@ Write-Host ("WebApplication2.dll => {0:N1} KB  {1}" -f ($dll.Length / 1KB), $dll
 Write-Host "DEPLOY-API.txt Built => $stamp"
 
 if (-not $NoRar) {
-    $winRar = "C:\Program Files\WinRAR\WinRAR.exe"
+    $rarExe = "C:\Program Files\WinRAR\Rar.exe"
+    if (-not (Test-Path $rarExe)) { $rarExe = "C:\Program Files\WinRAR\WinRAR.exe" }
     $rarOut = Join-Path $apiRoot "publish\api.rar"
-    if (Test-Path $winRar) {
+    if (Test-Path $rarExe) {
         if (Test-Path $rarOut) { Remove-Item $rarOut -Force }
-        & $winRar a -r -x*\logs\* $rarOut (Join-Path $dest "*") | Out-Null
+        # -ep1 keeps a top-level api folder (extract, then copy that folder to the site).
+        & $rarExe a -r -ep1 -y -x*\logs\* $rarOut $dest | Out-Null
+        if ($LASTEXITCODE -gt 1 -or -not (Test-Path $rarOut)) {
+            throw "WinRAR failed creating $rarOut (exit $LASTEXITCODE)"
+        }
         Write-Host "Archive => $rarOut"
     } else {
         Write-Warning "WinRAR not found - skipped api.rar"

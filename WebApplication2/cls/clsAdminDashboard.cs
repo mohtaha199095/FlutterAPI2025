@@ -27,12 +27,15 @@ SELECT
 FROM tbl_Company C
 LEFT JOIN tbl_AuditCompanySnapshot S ON S.CompanyID = C.ID", main);
 
+            try { clsDesktopUpdate.EnsureQueueColumns(); } catch { }
             var desktop = SafeReadSingleRow(sql, @"
 SELECT
     COUNT(*) AS TotalDevices,
     SUM(CASE WHEN D.LastSeen IS NULL OR D.LastSeen < DATEADD(day, -7, GETDATE()) THEN 1 ELSE 0 END) AS StaleDevices,
     SUM(CASE WHEN D.UpdateStatus IN ('PendingDownload', 'Downloading', 'Ready', 'RollbackPending') THEN 1 ELSE 0 END) AS UpdatesInProgress,
-    SUM(CASE WHEN D.UpdateStatus = 'Failed' THEN 1 ELSE 0 END) AS FailedUpdates
+    SUM(CASE WHEN D.UpdateStatus = 'Failed' THEN 1 ELSE 0 END) AS FailedUpdates,
+    SUM(CASE WHEN ISNULL(D.PendingInvoices, 0) > 0 THEN 1 ELSE 0 END) AS UnsyncedDevices,
+    SUM(ISNULL(D.PendingInvoices, 0)) AS UnsyncedInvoices
 FROM tbl_DesktopDevice D", main);
 
             var latestRelease = SafeReadSingleRow(sql, @"

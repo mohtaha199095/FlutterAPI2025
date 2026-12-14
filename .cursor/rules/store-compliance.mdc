@@ -1,0 +1,53 @@
+---
+description: Google Play and Apple App Store compliance for MT Softs mobile clients
+alwaysApply: true
+---
+
+# Store compliance (Android APK / iOS)
+
+Keep mobile clients approvable on Google Play and the Apple App Store. Do not reintroduce rejection causes.
+
+## Legal pages (required public URLs)
+
+After deploy of `publish/web`, these must stay live without login:
+
+- https://www.mtsofts.com/privacy-policy.html
+- https://www.mtsofts.com/terms-of-use.html
+- https://www.mtsofts.com/acceptable-use.html
+- https://www.mtsofts.com/account-deletion.html
+- https://www.mtsofts.com/support.html
+
+Sources: `web/*.html`, `web/legal.css`. In-app copies: `lib/Views/legal/`. Keep HTML and `legal_content.dart` in sync when policy text changes.
+
+Play Console / App Store Connect must use the **Privacy Policy** and **Account deletion** URLs above.
+
+## Permissions — least privilege
+
+- Production: **HTTPS only** (`usesCleartextTraffic=false`, no `NSAllowsArbitraryLoads`).
+- Cleartext only in `android/app/src/debug|profile` for local API.
+- Do **not** add SMS, call log, contacts, background location, mic, `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, or `REQUEST_INSTALL_PACKAGES` unless the user explicitly requires a justified core feature and you update Privacy Policy + Data Safety the same session.
+- Attachments use system pickers/SAF — avoid broad storage/camera declarations.
+- Every new dangerous permission needs: usage string (iOS), in-context request, Privacy Policy update, and Play Data Safety update.
+
+## Account deletion
+
+Apps with login must keep:
+
+- In-app: `AccountDeletionPage` / legal footer **Delete Account**
+- Web: `account-deletion.html`
+
+## Consent and disclosure
+
+- Landing shows Terms + Privacy notice (`LoginLegalNotice`).
+- Mobile first launch: `ensureLegalConsent`.
+- iOS: valid usage descriptions in `Info.plist`; `PrivacyInfo.xcprivacy` bundled; `ITSAppUsesNonExemptEncryption` = false unless custom crypto is added.
+
+## Store listing notes for agents
+
+When changing POS/mobile data collection, update `docs/store/PLAY_DATA_SAFETY.md` and privacy text the same session. Never claim “no data collected” for an authenticated ERP.
+
+## Do not
+
+- Ship release builds that allow arbitrary cleartext HTTP.
+- Request permissions at cold start “just in case”.
+- Leave broken/placeholder reviewer login without documenting demo access on `support.html`.

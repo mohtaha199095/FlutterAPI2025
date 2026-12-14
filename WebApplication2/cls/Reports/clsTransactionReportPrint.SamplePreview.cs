@@ -673,6 +673,7 @@ namespace WebApplication2.cls.Reports
             TrySetParameter(report, "report.ContractNumber", "CTR-001");
             TrySetParameter(report, "report.ContractID", "1");
             TrySetParameter(report, "report.InvoiceDate", today);
+            TrySetParameter(report, "report.InvoiceTime", DateTime.Now.ToString("HH:mm"));
             TrySetParameter(report, "report.InvoiceNumber", "POS-1001");
             TrySetParameter(report, "report.InvoiceNumberRef", "REF-1001");
             TrySetParameter(report, "report.QRText", "SAMPLE-QR");

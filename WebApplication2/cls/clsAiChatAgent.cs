@@ -126,8 +126,8 @@ namespace WebApplication2.cls
                     ? "مرحباً! 👋 أنا مساعد MT SOFTS الذكي.\n\nتحدث معي بأي لغة — سأفهم طلبك وأنفّذه: بيانات حية، إرشاد خطوة بخطوة، أو مساعدة في التنقل."
                     : "Hello! 👋 I'm your MT SOFTS AI assistant.\n\nTalk in any language — I'll understand, fetch live data, guide you step by step, or help you navigate.")
                 : (IsArabic(effectiveLang)
-                    ? "مرحباً! 👋 أنا مساعد MT SOFTS.\n\nاسأل عن بيانات شركتك أو اطلب إرشاداً. فعّل AiChat في إعدادات الـ API للمحادثة الذكية."
-                    : "Hello! 👋 I'm the MT SOFTS assistant.\n\nAsk about your company data or request guidance. Enable AiChat in API settings for smart conversation.");
+                    ? "مرحباً! 👋 أنا مساعد MT SOFTS.\n\nاسأل عن بيانات شركتك (عملاء، مبيعات، فواتير، أرصدة) أو اطلب إرشاداً خطوة بخطوة داخل النظام."
+                    : "Hello! 👋 I'm the MT SOFTS assistant.\n\nAsk about your company data (customers, sales, invoices, balances) or request step-by-step guidance in the ERP.");
 
             if (companyId <= 0)
             {
@@ -194,6 +194,9 @@ namespace WebApplication2.cls
 
             if (IsFollowUp(normalized) && !string.IsNullOrWhiteSpace(session.LastDataTopic))
             {
+                string standaloneReply = TryAnswerData(message, companyId, lang, session);
+                if (standaloneReply != null) return standaloneReply;
+
                 string expanded = ExpandFollowUp(session.LastDataTopic, normalized, lang);
                 string followReply = TryAnswerData(expanded, companyId, lang, session);
                 if (followReply != null) return followReply;

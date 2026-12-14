@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -23,6 +24,30 @@ namespace WebApplication2.cls
             string envKey = configuration["AiChat:ApiKey"] ?? configuration["AI_CHAT_API_KEY"];
             if (!string.IsNullOrWhiteSpace(envKey))
                 _settings.ApiKey = envKey;
+
+            // Server deployments can drop the key in AiChatKey.txt next to SqlCon.txt; its presence enables AI.
+            if (string.IsNullOrWhiteSpace(_settings.ApiKey) && !string.IsNullOrWhiteSpace(KeyFromFile.Value))
+            {
+                _settings.ApiKey = KeyFromFile.Value;
+                _settings.Enabled = true;
+            }
+        }
+
+        private static readonly Lazy<string> KeyFromFile = new(LoadKeyFile);
+
+        private static string LoadKeyFile()
+        {
+            foreach (string dir in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                string path = Path.Combine(dir, "AiChatKey.txt");
+                if (!File.Exists(path)) continue;
+                string key = File.ReadAllLines(path)
+                    .Select(l => l.Trim())
+                    .FirstOrDefault(l => l.Length > 0 && !l.StartsWith("#"));
+                if (!string.IsNullOrWhiteSpace(key)) return key;
+            }
+            return "";
         }
 
         public AiChatSettings Settings => _settings;
